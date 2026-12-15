@@ -30,4 +30,8 @@ describe('formatNumber (Excel format codes)', () => {
   ])('%s with %s → %s', (v, code, out) => {
     expect(formatNumber(v as number, code as string)).toBe(out);
   });
+
+  it('reads a code longer than Excel takes as General', () => {
+    expect(formatNumber(41275, 'hm'.repeat(200_000))).toBe('41275');
+  });
 });

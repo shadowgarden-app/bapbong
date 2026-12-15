@@ -4672,6 +4672,9 @@ describe('display page numbers (w:pgNumType)', () => {
   it('formats decimal, roman and letter numbers', () => {
     expect(formatPageNumber(7)).toBe('7');
     expect(formatPageNumber(4, 'lowerRoman')).toBe('iv');
+    // A section may state any start; letters and romans are spelled out.
+    expect(formatPageNumber(2 ** 53, 'lowerLetter')).toBe(String(2 ** 53));
+    expect(formatPageNumber(2 ** 53, 'upperRoman')).toBe(String(2 ** 53));
     expect(formatPageNumber(28, 'upperRoman')).toBe('XXVIII');
     expect(formatPageNumber(1, 'lowerLetter')).toBe('a');
     expect(formatPageNumber(26, 'upperLetter')).toBe('Z');

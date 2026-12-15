@@ -21,6 +21,7 @@ import type {
   ChartLine,
   ChartManualLayout,
   ChartMarker,
+  ChartPoint,
   ChartSeries,
   ChartSpec,
   FontSpec,
@@ -285,7 +286,7 @@ function legendEntries(spec: ChartSpec, vertical: boolean): LegendEntry[] {
       const s = g.series[0];
       if (!s) continue;
       s.categories.forEach((c, i) => {
-        const p = s.points?.find((pt) => pt.idx === i);
+        const p = pointAt(s, i);
         out.push({
           name: c,
           fill: p?.fill ?? s.fill,
@@ -532,6 +533,20 @@ function drawMarker(c: Ctx, m: ChartMarker, x: number, y: number): void {
 }
 
 // ── data ────────────────────────────────────────────────────────────────────
+
+/** A series' own-formatted points by index. Asked once per point drawn, so
+ *  looked up, not searched. */
+const POINTS = new WeakMap<ChartPoint[], Map<number, ChartPoint>>();
+function pointAt(s: ChartSeries, i: number): ChartPoint | undefined {
+  if (!s.points) return undefined;
+  let byIdx = POINTS.get(s.points);
+  if (!byIdx) {
+    byIdx = new Map();
+    for (const p of s.points) if (!byIdx.has(p.idx)) byIdx.set(p.idx, p);
+    POINTS.set(s.points, byIdx);
+  }
+  return byIdx.get(i);
+}
 
 const isStacked = (g: ChartGroup) =>
   g.grouping === 'stacked' || g.grouping === 'percentStacked';
@@ -1040,9 +1055,13 @@ function drawCartesian(
     const s = scales[i];
     const at = posOf[i];
     if (a.minorGridlines) {
-      const minor = a.minorUnit ?? s.major / 5;
-      for (let tv = s.min; tv <= s.max + 1e-9; tv += minor)
+      const minor = a.minorUnit && a.minorUnit > 0 ? a.minorUnit : s.major / 5;
+      // The unit is the file's to state: one the axis holds thousands of
+      // times (or that does not move it at all) must not draw for ever.
+      for (let k = 0, tv = s.min; tv <= s.max + 1e-9 && k < 1000; k++) {
         gridAt(c, horizontal, at(tv), inner, a.minorGridlines);
+        tv += minor;
+      }
     }
     if (a.majorGridlines)
       for (const tv of ticks(s))
@@ -1372,7 +1391,7 @@ function drawBars(
       const lane = horizontal ? centre + groupW / 2 - k * step - barW : start;
       const from = stacked ? at(p[0]) : base;
       const to = at(p[1]);
-      const pt = s.points?.find((q) => q.idx === i);
+      const pt = pointAt(s, i);
       const fill = pt?.fill !== undefined ? pt.fill : s.fill;
       const line = pt?.line !== undefined ? pt.line : s.line;
       const b: Box = horizontal
@@ -1526,7 +1545,7 @@ function drawLines(
 
 function markerFor(s: ChartSeries, i: number): ChartMarker {
   const m = s.marker as ChartMarker;
-  const pt = s.points?.find((q) => q.idx === i);
+  const pt = pointAt(s, i);
   if (!pt) return m;
   return {
     ...m,
@@ -1624,7 +1643,7 @@ function drawPies(
   vals.forEach((v, i) => {
     const sweep = (v / total) * Math.PI * 2;
     const a1 = a0 + sweep;
-    const pt = s.points?.find((q) => q.idx === i);
+    const pt = pointAt(s, i);
     const fill = pt?.fill !== undefined ? pt.fill : s.fill;
     const line = pt?.line !== undefined ? pt.line : s.line;
     const ex = ((pt?.explosion ?? s.explosion ?? 0) / 100) * R;

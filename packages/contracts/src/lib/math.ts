@@ -413,51 +413,56 @@ export function astToLinear(row: EqNode[]): string {
 /** A structural guard for AST data deserialized from a node attr — the attr
  *  is JSON from a document, not a trusted value. */
 export function isEqRow(v: unknown): v is EqNode[] {
-  if (!Array.isArray(v)) return false;
+  return isRow(v, 0);
+}
+
+/** Nesting past this is no equation: OOXML's own reader stops at 100 nested
+ *  tags, and every consumer of the tree recurses into it. */
+const MAX_EQ_DEPTH = 100;
+
+function isRow(v: unknown, depth: number): v is EqNode[] {
+  if (!Array.isArray(v) || depth > MAX_EQ_DEPTH) return false;
+  const row = (inner: unknown) => isRow(inner, depth + 1);
   return v.every((n) => {
     if (typeof n !== 'object' || n === null) return false;
     const t = (n as { t?: unknown }).t;
     if (t === 'chr') return typeof (n as EqChr).ch === 'string';
-    if (t === 'frac')
-      return isEqRow((n as EqFrac).num) && isEqRow((n as EqFrac).den);
-    if (t === 'rad')
-      return isEqRow((n as EqRad).deg) && isEqRow((n as EqRad).body);
+    if (t === 'frac') return row((n as EqFrac).num) && row((n as EqFrac).den);
+    if (t === 'rad') return row((n as EqRad).deg) && row((n as EqRad).body);
     if (t === 'scr')
       return (
-        isEqRow((n as EqScr).base) &&
-        isEqRow((n as EqScr).sub) &&
-        isEqRow((n as EqScr).sup)
+        row((n as EqScr).base) && row((n as EqScr).sub) && row((n as EqScr).sup)
       );
     if (t === 'fence')
       return (
         typeof (n as EqFence).l === 'string' &&
         typeof (n as EqFence).r === 'string' &&
-        isEqRow((n as EqFence).body)
+        row((n as EqFence).body)
       );
     if (t === 'big')
       return (
         typeof (n as EqBig).op === 'string' &&
-        isEqRow((n as EqBig).lo) &&
-        isEqRow((n as EqBig).hi) &&
-        isEqRow((n as EqBig).body)
+        row((n as EqBig).lo) &&
+        row((n as EqBig).hi) &&
+        row((n as EqBig).body)
       );
-    if (t === 'func')
-      return isEqRow((n as EqFunc).name) && isEqRow((n as EqFunc).body);
+    if (t === 'func') return row((n as EqFunc).name) && row((n as EqFunc).body);
     if (t === 'acc')
-      return typeof (n as EqAcc).chr === 'string' && isEqRow((n as EqAcc).body);
+      return typeof (n as EqAcc).chr === 'string' && row((n as EqAcc).body);
     if (t === 'lim')
       return (
         typeof (n as EqLim).below === 'boolean' &&
-        isEqRow((n as EqLim).base) &&
-        isEqRow((n as EqLim).lim)
+        row((n as EqLim).base) &&
+        row((n as EqLim).lim)
       );
     if (t === 'mat') {
       const m = n as EqMat;
       return (
-        typeof m.cols === 'number' &&
+        Number.isInteger(m.cols) &&
         m.cols > 0 &&
         Array.isArray(m.cells) &&
-        m.cells.every((c) => isEqRow(c))
+        m.cols <= Math.max(1, m.cells.length) &&
+        m.cells.every(row)
       );
     }
     return false;

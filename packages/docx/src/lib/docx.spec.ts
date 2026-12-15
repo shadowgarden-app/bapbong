@@ -5027,3 +5027,64 @@ describe('legacy VML: dash and vertical text', () => {
     expect(JSON.stringify(a['textbox'])).toContain('Khách hàng');
   });
 });
+
+describe('numbers a file states are not sizes to build', () => {
+  const load = async (body: string, numbering?: string) =>
+    (
+      await importDocx(
+        await makeDocx(
+          `<w:document xmlns:w="${W_NS}"><w:body>${body}</w:body></w:document>`,
+          undefined,
+          numbering,
+        ),
+      )
+    ).doc;
+  const cell = (span: string) =>
+    `<w:tc><w:tcPr><w:tcW w:w="100" w:type="dxa"/><w:gridSpan w:val="${span}"/></w:tcPr><w:p/></w:tc>`;
+
+  it('w:gridSpan stops at what a table may have', async () => {
+    const doc = await load(
+      `<w:tbl><w:tr>${cell('3')}${cell('2000000000')}${cell('2000000000')}${cell('-4')}</w:tr></w:tbl><w:p/>`,
+    );
+    const spans: number[] = [];
+    doc
+      .child(0)
+      .child(0)
+      .forEach((c) => spans.push(c.attrs['colspan']));
+    expect(spans).toEqual([3, 997, 1, 1]);
+  });
+
+  it('w:ilvl stays a list level, and any w:start can be counted', async () => {
+    const item = (ilvl: string) =>
+      `<w:p><w:pPr><w:numPr><w:ilvl w:val="${ilvl}"/><w:numId w:val="1"/></w:numPr></w:pPr><w:r><w:t>a</w:t></w:r></w:p>`;
+    const doc = await load(
+      item('0') + item('4000000000'),
+      `<w:numbering xmlns:w="${W_NS}"><w:abstractNum w:abstractNumId="0"><w:lvl w:ilvl="0"><w:start w:val="1e999"/><w:numFmt w:val="upperLetter"/><w:lvlText w:val="%1."/></w:lvl></w:abstractNum><w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num></w:numbering>`,
+    );
+    expect(doc.child(1).attrs['list'].level).toBe(8);
+    const counter = createNumberingCounter(
+      doc.attrs['numbering'] as NumberingDefs,
+    );
+    expect(counter.next('1', 0)).toBe('Infinity.');
+  });
+
+  it('a metafile cut short costs its preview, not the document', async () => {
+    const wmf = new Uint8Array(40);
+    const v = new DataView(wmf.buffer);
+    v.setUint16(0, 1, true);
+    v.setUint16(2, 9, true);
+    v.setUint32(18, 3, true); // SETTEXTCOLOR with no colour behind it …
+    v.setUint16(22, 0x0209, true);
+    const cut = wmf.slice(0, 24); // … at the very end of the file
+    const doc = await importDocx(
+      await makeDocx(
+        `<w:document xmlns:w="${W_NS}"><w:body><w:p><w:r><w:t>x</w:t></w:r></w:p></w:body></w:document>`,
+        undefined,
+        undefined,
+        undefined,
+        { 'image1.wmf': Buffer.from(cut).toString('base64') },
+      ),
+    );
+    expect(doc.doc.textContent).toBe('x');
+  });
+});

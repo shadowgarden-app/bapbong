@@ -69,6 +69,10 @@ function tokenize(section: string): Token[] {
 
 const DATE_CHARS = /[ymdhs]/i;
 
+/** Excel takes no format code longer than 255 characters. The date reader
+ *  looks around every code, so length is cost. */
+const MAX_CODE = 1024;
+
 /** "General": up to 11 significant characters, exponent for the extremes. */
 function general(v: number): string {
   if (v === 0) return '0';
@@ -316,7 +320,8 @@ function dateSection(v: number, tokens: Token[]): string {
 export function formatNumber(value: number, code: string | undefined): string {
   if (!Number.isFinite(value)) return '';
   const fmt = (code ?? '').trim();
-  if (!fmt || /^general$/i.test(fmt)) return general(value);
+  if (!fmt || fmt.length > MAX_CODE || /^general$/i.test(fmt))
+    return general(value);
   const secs = sections(fmt);
   let section = secs[0];
   let v = value;
