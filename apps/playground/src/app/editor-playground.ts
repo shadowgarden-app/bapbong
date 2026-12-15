@@ -66,6 +66,7 @@ import type {
 import {
   Collection,
   KeybindingRegistry,
+  isExternalImage,
 } from '@shadow-garden/bapbong-contracts';
 import {
   IS_MAC,
@@ -995,9 +996,14 @@ export class EditorPlayground implements OnDestroy {
     const host = this.previewHost()?.nativeElement;
     if (!host) return;
     const serializer = DOMSerializer.fromSchema(doc.type.schema);
-    host.replaceChildren(
-      serializer.serializeFragment(doc.content, { document }),
-    );
+    // Built inert, so a linked picture is not fetched before it is dropped.
+    const fragment = serializer.serializeFragment(doc.content, {
+      document: document.implementation.createHTMLDocument(''),
+    }) as DocumentFragment;
+    for (const img of Array.from(fragment.querySelectorAll('img')))
+      if (isExternalImage(img.getAttribute('src') ?? ''))
+        img.removeAttribute('src');
+    host.replaceChildren(fragment);
   }
 
   // ── Menubar config ───────────────────────────────────────────────
@@ -1562,6 +1568,7 @@ export class EditorPlayground implements OnDestroy {
       })
       .catch(() => null);
     if (blob && (await this.editor?.insertImageBlob(blob))) return;
+    this.editor?.loadExternalImages([url]); // asked for by name
     this.exec(insertImage(url));
   }
 

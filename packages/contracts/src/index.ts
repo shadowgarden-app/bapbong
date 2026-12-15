@@ -11,3 +11,4 @@ export * from './lib/math-palette.js';
 export * from './lib/table-style.js';
 export * from './lib/number-format.js';
 export * from './lib/color.js';
+export * from './lib/url.js';

@@ -109,17 +109,21 @@ export class A11yMirror {
     }
     perf.span('a11y.flush', () => {
       const serializer = DOMSerializer.fromSchema(doc.type.schema);
+      // Built in an inert document: an <img> made in the live one starts
+      // loading the moment it has a src, and a linked picture must not be
+      // fetched because the reader uses a mirror of the page.
+      const inert = this.el.ownerDocument.implementation.createHTMLDocument('');
       const fragment = serializer.serializeFragment(doc.content, {
-        document: this.el.ownerDocument,
-      });
+        document: inert,
+      }) as DocumentFragment;
+      // Drop `src` on inline images — assistive tech reads the `alt`, and
+      // duplicating data-URLs would bloat the mirror DOM.
+      for (const img of Array.from(fragment.querySelectorAll('img'))) {
+        img.removeAttribute('src');
+        if (!img.getAttribute('alt')) img.setAttribute('alt', 'image');
+      }
       this.el.replaceChildren(fragment);
     });
-    // Drop the heavy base64 `src` on inline images — assistive tech reads the
-    // `alt`, and duplicating data-URLs would bloat the mirror DOM.
-    for (const img of Array.from(this.el.querySelectorAll('img'))) {
-      img.removeAttribute('src');
-      if (!img.getAttribute('alt')) img.setAttribute('alt', 'image');
-    }
   }
 
   /** Large-document mode: a navigable heading outline instead of the full

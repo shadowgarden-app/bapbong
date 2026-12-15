@@ -1,4 +1,7 @@
-import { applyGlyphSpec } from '@shadow-garden/bapbong-contracts';
+import {
+  applyGlyphSpec,
+  isExternalImage,
+} from '@shadow-garden/bapbong-contracts';
 import type {
   BorderSide,
   CaretRect,
@@ -48,6 +51,12 @@ export interface PaintOptions {
 export interface PainterDeps {
   /** Creates a blank canvas element (defaults to document.createElement). */
   createCanvas?: () => HTMLCanvasElement;
+  /** May this picture source be loaded? Asked on every paint; one turned away
+   *  paints as the placeholder. Default: only what the document carries — a
+   *  linked picture (an http URL) is a request the file makes of the reader's
+   *  machine, so loading it is the reader's call (see RenderCore's
+   *  `externalImages`). */
+  allowImage?: (src: string) => boolean;
 }
 
 /** Live numbering for the page being painted (PAGE / NUMPAGES fields).
@@ -137,6 +146,7 @@ interface PageSlot {
  */
 export class CanvasPainter {
   private readonly createCanvas: () => HTMLCanvasElement;
+  private readonly allowImage: (src: string) => boolean;
   private readonly images = new Map<string, HTMLImageElement>();
   /** Srcs whose first load hasn't finished (see whenImagesSettled). */
   private readonly pendingImages = new Set<string>();
@@ -175,6 +185,7 @@ export class CanvasPainter {
   ) {
     this.createCanvas =
       deps.createCanvas ?? (() => document.createElement('canvas'));
+    this.allowImage = deps.allowImage ?? ((src) => !isExternalImage(src));
   }
 
   paint(layout: ResolvedLayout, options: PaintOptions = {}): void {
@@ -529,7 +540,7 @@ export class CanvasPainter {
         }
         if (el?.complete && el.naturalWidth > 0) {
           this.drawBitmap(el, f.crop, f.x, yOffset + f.y, f.width, f.height);
-        } else if (this.undecodable.has(f.src)) {
+        } else if (this.cannotShow(f.src)) {
           this.drawPlaceholder(f.x, yOffset + f.y, f.width, f.height);
         }
         // Word's picture border sits ON the box edge, over the bitmap.
@@ -683,7 +694,7 @@ export class CanvasPainter {
             this.drawBitmap(el, img.crop, img.x, imgTop, img.width, img.height);
             if (img.outline)
               this.strokeBox(img.outline, img.x, imgTop, img.width, img.height);
-          } else if (this.undecodable.has(img.src)) {
+          } else if (this.cannotShow(img.src)) {
             this.drawPlaceholder(img.x, imgTop, img.width, img.height);
           }
         },
@@ -1004,6 +1015,13 @@ export class CanvasPainter {
           if (el?.complete && el.naturalWidth > 0)
             ctx.drawImage(
               el,
+              px(op.x),
+              py(op.y),
+              op.width * sx,
+              op.height * sy,
+            );
+          else if (!this.allowImage(op.src))
+            this.drawPlaceholder(
               px(op.x),
               py(op.y),
               op.width * sx,
@@ -1333,13 +1351,19 @@ export class CanvasPainter {
     return { x: point.x * zoom, y: (yOffset + point.y) * zoom };
   }
 
+  /** A picture that will not appear: undecodable, or not allowed to load. */
+  private cannotShow(src: string): boolean {
+    return this.undecodable.has(src) || !this.allowImage(src);
+  }
+
   /** Return the cached image for `src`, kicking off a load (and a repaint on
    *  completion) the first time. Returns undefined where Image is unavailable
-   *  (SSR / tests) — the image is simply skipped. */
+   *  (SSR / tests) — the image is simply skipped — and where the source may
+   *  not be loaded. */
   private requestImage(src: string): HTMLImageElement | undefined {
     const cached = this.images.get(src);
     if (cached) return cached;
-    if (typeof Image === 'undefined') return undefined;
+    if (typeof Image === 'undefined' || !this.allowImage(src)) return undefined;
     const el = new Image();
     const t0 = perf.now();
     this.pendingImages.add(src);

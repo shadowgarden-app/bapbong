@@ -128,6 +128,11 @@ export interface BapbongEditorOptions {
    *  Widen it when the host draws chrome in the gap (section-break markers);
    *  read back via {@link BapbongEditor.getPageGap}. */
   pageGap?: number;
+  /** Pictures the document links to instead of carrying: 'block' (default)
+   *  paints a placeholder until {@link BapbongEditor.loadExternalImages},
+   *  'load' fetches them as they are painted. See RenderCore's option of the
+   *  same name. */
+  externalImages?: 'block' | 'load';
   /** Fallback clipboard reader for hosts whose webview denies the async
    *  Clipboard API (e.g. the desktop shell reads the OS clipboard natively).
    *  Return every flavor present; null when empty / unavailable. */
@@ -298,6 +303,7 @@ export class BapbongEditor {
       measureMetrics: opts.measureMetrics,
       fontAvailable: opts.fontAvailable,
       pageGap: opts.pageGap,
+      externalImages: opts.externalImages,
     });
     // The core resolves plugin decorations to page rects at paint time.
     this.core.setDecorationProvider(() => this.pluginDecorations());
@@ -639,6 +645,20 @@ export class BapbongEditor {
   insertImageBlob(blob: Blob): Promise<boolean> {
     const view = this.bridge?.view;
     return view ? insertImageBlobs(view, [blob]) : Promise.resolve(false);
+  }
+
+  /** Addresses of the pictures this document links to and that are held back
+   *  (see the `externalImages` option) — what a host shows the reader before
+   *  offering to load them. Empty when there is nothing to ask. */
+  blockedImages(): string[] {
+    return this.core.blockedImages();
+  }
+
+  /** Fetch linked pictures and paint them: these addresses, or all that are
+   *  held back. For the reader's "load pictures", and for a picture the user
+   *  has just inserted by its URL. Lasts as long as this editor, by address. */
+  loadExternalImages(srcs?: readonly string[]): void {
+    this.core.loadExternalImages(srcs);
   }
 
   /** Subscribe to layout/paint cycles. Returns an unsubscribe fn. */
