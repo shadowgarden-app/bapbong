@@ -1,4 +1,4 @@
-import JSZip from 'jszip';
+import type JSZip from 'jszip';
 import { Node as PMNode, Mark, Schema } from 'prosemirror-model';
 import {
   DocxImportError,
@@ -7,6 +7,7 @@ import {
   sniffDocx,
 } from './sniff.js';
 import { decryptOfficeFile, WrongPasswordError } from './crypto-docx.js';
+import { openDocxZip, readEntry } from './zip-limits.js';
 
 /** Decrypt a password-protected document, mapping the crypto layer's failures
  *  onto the classified import errors a shell already handles. */
@@ -1068,6 +1069,8 @@ async function loadChartParts(zip: JSZip): Promise<Map<string, CarriedPart[]>> {
   );
   if (relsFiles.length === 0) return out;
   let types: ReturnType<typeof parseContentTypes> | undefined;
+  // Read once per package: many charts may reach the same workbook.
+  const loaded = new Map<string, CarriedPart>();
   for (const relsPath of relsFiles) {
     const part = `word/${relsPath.slice('word/_rels/'.length, -'.rels'.length)}`;
     const rels = parseRels(part, await readPart(zip, relsPath));
@@ -1075,7 +1078,7 @@ async function loadChartParts(zip: JSZip): Promise<Map<string, CarriedPart[]>> {
       if (rel.external || rel.type !== CHART_REL || out.has(rel.target))
         continue;
       types ??= parseContentTypes(await readPart(zip, '[Content_Types].xml'));
-      const closure = await loadPartClosure(zip, rel.target, types);
+      const closure = await loadPartClosure(zip, rel.target, types, loaded);
       if (closure) out.set(rel.target, closure);
     }
   }
@@ -4958,7 +4961,7 @@ function parseBodyBlocks(
 
 async function readPart(zip: JSZip, path: string): Promise<string | undefined> {
   const entry = zip.file(path);
-  return entry ? entry.async('string') : undefined;
+  return entry ? readEntry(entry, 'string') : undefined;
 }
 
 /** Rels file that accompanies a part: "word/header1.xml" → "word/_rels/header1.xml.rels". */
@@ -5303,7 +5306,7 @@ async function extractMedia(zip: JSZip): Promise<{
     // its bytes and paints as the placeholder.
     const lower = path.toLowerCase();
     if (lower.endsWith('.emf') || lower.endsWith('.wmf')) {
-      const bytes = await entry.async('uint8array');
+      const bytes = await readEntry(entry, 'uint8array');
       const bmp = lower.endsWith('.emf')
         ? emfBitmapDataUrl(bytes)
         : wmfBitmapDataUrl(bytes);
@@ -5318,7 +5321,7 @@ async function extractMedia(zip: JSZip): Promise<{
     }
     media.set(
       path,
-      `data:${mimeOf(path)};base64,${await entry.async('base64')}`,
+      `data:${mimeOf(path)};base64,${await readEntry(entry, 'base64')}`,
     );
   }
   return { media, vectorMedia };
@@ -5372,18 +5375,7 @@ async function importDocxImpl(
     sniff = sniffDocx(bytes);
   }
   if (sniff !== 'zip') throw errorForSniff(sniff);
-  let zip: JSZip;
-  try {
-    zip = await JSZip.loadAsync(bytes);
-  } catch (err) {
-    // A PK header whose archive won't open: truncated download/copy.
-    const detail = err instanceof Error ? err.message : String(err);
-    throw new DocxImportError(
-      'corrupt-zip',
-      IMPORT_ERROR_MESSAGES['corrupt-zip'],
-      detail,
-    );
-  }
+  const zip = await openDocxZip(bytes);
 
   const rawDocumentXml = await readPart(zip, 'word/document.xml');
   if (rawDocumentXml === undefined) {

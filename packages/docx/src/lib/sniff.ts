@@ -30,6 +30,7 @@ export type DocxSniff =
 export type DocxImportErrorKind =
   | Exclude<DocxSniff, 'zip'>
   | 'corrupt-zip' // PK header but the archive won't open (truncated/partial)
+  | 'too-large' // would unpack past what a document does (see zip-limits.ts)
   | 'xlsx' // a real zip, but it's an Excel workbook
   | 'pptx' // … or a PowerPoint deck
   | 'no-document' // a zip without word/document.xml (damaged docx)
@@ -121,6 +122,8 @@ export const IMPORT_ERROR_MESSAGES: Record<DocxImportErrorKind, string> = {
   unknown: 'The contents are not a Word document.',
   'corrupt-zip':
     'The file is damaged or incomplete — it may be a partial download or copy. Try getting the file again.',
+  'too-large':
+    'This file unpacks to far more than a document holds, so it was not opened. If it comes from someone you trust, open it in Word and save a copy.',
   xlsx: 'This is an Excel workbook renamed to .docx. Renaming it back to .xlsx should open it.',
   pptx: 'This is a PowerPoint presentation renamed to .docx. Renaming it back to .pptx should open it.',
   'no-document':

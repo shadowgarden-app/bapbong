@@ -1,5 +1,6 @@
 import type JSZip from 'jszip';
 import { attrOf, child, children, parseXml } from './ooxml.js';
+import { readEntry } from './zip-limits.js';
 
 /**
  * Package parts a verbatim-carried drawing depends on.
@@ -208,14 +209,18 @@ export function writePartClosure(
   const byPath = new Map(parts.map((p) => [p.path, p]));
   const renamed = new Map<string, string>();
   const order: CarriedPart[] = [];
-  const walk = (path: string): void => {
+  // Depth first, without recursing: how long a chain of parts is, the file
+  // decides.
+  const open = [root];
+  while (open.length > 0) {
+    const path = open.pop() as string;
     const part = byPath.get(path);
-    if (!part || renamed.has(path)) return;
+    if (!part || renamed.has(path)) continue;
     renamed.set(path, freshPath(path, sink.taken));
     order.push(part);
-    for (const rel of part.rels ?? []) if (!rel.external) walk(rel.target);
-  };
-  walk(root);
+    for (const rel of [...(part.rels ?? [])].reverse())
+      if (!rel.external) open.push(rel.target);
+  }
   for (const part of order) {
     const at = renamed.get(part.path) as string;
     sink.files.push({
@@ -289,33 +294,43 @@ export async function carriedVerbatim(
  * Null when the root is missing or has no known content type — carrying it
  * would write a part Word cannot place. A missing DEPENDENCY is left out
  * with its relationship kept as the source wrote it: Word opens the source
- * that way, so the carry is no worse.
+ * that way, so the carry is no worse. `loaded` remembers parts across calls:
+ * closures that overlap share one copy.
  */
 export async function loadPartClosure(
   zip: JSZip,
   rootPath: string,
   types: ContentTypes,
+  loaded = new Map<string, CarriedPart>(),
 ): Promise<CarriedPart[] | null> {
   const out: CarriedPart[] = [];
   const seen = new Set<string>();
   const visit = async (path: string): Promise<boolean> => {
     if (seen.has(path)) return true;
     seen.add(path);
-    const entry = zip.file(path);
-    const contentType = contentTypeOf(path, types);
-    if (!entry || entry.dir || !contentType) return false;
-    const base64 = !isXml(contentType, path);
-    const part: CarriedPart = {
-      path,
-      contentType,
-      data: await entry.async(base64 ? 'base64' : 'string'),
-      ...(base64 && { base64 }),
-    };
+    let part = loaded.get(path);
+    if (!part) {
+      const entry = zip.file(path);
+      const contentType = contentTypeOf(path, types);
+      if (!entry || entry.dir || !contentType) return false;
+      const base64 = !isXml(contentType, path);
+      part = {
+        path,
+        contentType,
+        data: await readEntry(entry, base64 ? 'base64' : 'string'),
+        ...(base64 && { base64 }),
+      };
+      const relsEntry = zip.file(relsPathOf(path));
+      const rels = parseRels(
+        path,
+        relsEntry ? await readEntry(relsEntry, 'string') : undefined,
+      );
+      if (rels.length > 0) part.rels = rels;
+      loaded.set(path, part);
+    }
     out.push(part);
-    const relsXml = await zip.file(relsPathOf(path))?.async('string');
-    const rels = parseRels(path, relsXml);
-    if (rels.length > 0) part.rels = rels;
-    for (const rel of rels) if (!rel.external) await visit(rel.target);
+    for (const rel of part.rels ?? [])
+      if (!rel.external) await visit(rel.target);
     return true;
   };
   return (await visit(rootPath)) ? out : null;

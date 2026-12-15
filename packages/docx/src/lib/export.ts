@@ -36,6 +36,7 @@ import {
   type CarriedRel,
   type PartSink,
 } from './package-parts.js';
+import { readEntry } from './zip-limits.js';
 
 /**
  * DOCX export (round-trip). Phases:
@@ -2317,7 +2318,7 @@ export async function exportDocx(
     // E4: start from the original package so unmodelled parts survive.
     const carry = opts.carry;
     for (const [path, f] of Object.entries(carry.files)) {
-      if (!f.dir) zip.file(path, await f.async('uint8array'));
+      if (!f.dir) zip.file(path, await readEntry(f, 'uint8array'));
     }
     const ct = await carry.file('[Content_Types].xml')?.async('string');
     zip.file(
