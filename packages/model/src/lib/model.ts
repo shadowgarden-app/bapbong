@@ -3,6 +3,7 @@ import {
   astToLinear,
   hexColor,
   isEqRow,
+  isSafeHref,
 } from '@shadow-garden/bapbong-contracts';
 
 /** Structural view of a DOM element — this package has no DOM lib, so parseDOM
@@ -860,10 +861,13 @@ export const schema = new Schema({
       inclusive: false,
       parseDOM: [{ tag: 'a[href]', getAttrs: pastedLinkAttrs }],
       toDOM(mark) {
+        const href = mark.attrs['href'] as string;
         return [
           'a',
           {
-            href: mark.attrs['href'] as string,
+            // A file may link to anything, `javascript:` included; the mark
+            // keeps it for the save, the page gets only what may be followed.
+            ...(isSafeHref(href) ? { href } : {}),
             rel: 'noopener',
             target: '_blank',
             ...(mark.attrs['targetFrame']
