@@ -25,10 +25,10 @@ interface DirEntry {
 
 export class CfbError extends Error {}
 
-/** Guard: a corrupt/hostile file must not send a chain walk infinite, and a
- *  declared stream size must not make us allocate gigabytes. Both are far
- *  above anything a real encrypted .docx needs. */
-const MAX_CHAIN = 1 << 22; // sectors
+/** Guard: a declared stream size far above anything a real encrypted .docx
+ *  needs. Everything else is bounded by the file itself: no chain is longer
+ *  than the sectors it holds (a longer one is a loop), and no stream than its
+ *  bytes — a few KB stating 500 MB allocates a few KB. */
 const MAX_STREAM = 512 * 1024 * 1024;
 
 export class CfbReader {
@@ -37,6 +37,8 @@ export class CfbReader {
   private readonly sectorSize: number;
   private readonly miniSectorSize: number;
   private readonly miniCutoff: number;
+  /** Sectors the file has room for, the last one possibly cut short. */
+  private readonly sectorCount: number;
   private readonly fat: Uint32Array;
   private readonly miniFat: Uint32Array;
   private readonly entries: DirEntry[] = [];
@@ -60,6 +62,7 @@ export class CfbReader {
     this.miniCutoff = this.view.getUint32(56, true);
     if (this.sectorSize < 128 || this.sectorSize > 1 << 20)
       throw new CfbError('unsupported sector size');
+    this.sectorCount = Math.ceil((this.bytes.length - 512) / this.sectorSize);
 
     this.fat = this.readFat();
     this.miniFat = this.readChainAsUint32(
@@ -87,7 +90,12 @@ export class CfbReader {
     let difat = this.view.getUint32(68, true);
     const perSector = this.sectorSize / 4 - 1;
     let guard = 0;
-    while (difat !== ENDOFCHAIN && difat !== FREESECT && guard++ < MAX_CHAIN) {
+    while (
+      difat !== ENDOFCHAIN &&
+      difat !== FREESECT &&
+      guard++ < this.sectorCount &&
+      fatSectors.length <= this.sectorCount
+    ) {
       const off = this.sectorOffset(difat);
       if (off + this.sectorSize > this.bytes.length) break;
       for (let i = 0; i < perSector; i++) {
@@ -115,7 +123,7 @@ export class CfbReader {
     const out: number[] = [];
     let s = start;
     let guard = 0;
-    while (s !== ENDOFCHAIN && s !== FREESECT && guard++ < MAX_CHAIN) {
+    while (s !== ENDOFCHAIN && s !== FREESECT && guard++ < this.sectorCount) {
       out.push(s);
       if (s >= this.fat.length) break;
       s = this.fat[s];
@@ -169,6 +177,7 @@ export class CfbReader {
 
   /** Assemble bytes from regular (FAT) sectors. */
   private readFromFat(start: number, size: number): Uint8Array {
+    size = Math.min(size, this.bytes.length);
     const out = new Uint8Array(size);
     let w = 0;
     for (const s of this.chain(start)) {
@@ -190,16 +199,12 @@ export class CfbReader {
         ? this.readFromFat(root.startSector, root.size)
         : new Uint8Array(0);
     }
+    size = Math.min(size, this.miniStream.length);
     const out = new Uint8Array(size);
     let w = 0;
     let s = start;
-    let guard = 0;
-    while (
-      s !== ENDOFCHAIN &&
-      s !== FREESECT &&
-      w < size &&
-      guard++ < MAX_CHAIN
-    ) {
+    // Ends by itself: every sector adds bytes, and `size` is the stream's.
+    while (s !== ENDOFCHAIN && s !== FREESECT && w < size) {
       const off = s * this.miniSectorSize;
       const n = Math.min(
         this.miniSectorSize,

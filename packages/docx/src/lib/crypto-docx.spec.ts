@@ -64,6 +64,37 @@ describe('CfbReader', () => {
     expect(r.readStream('EncryptedPackage')?.length).toBe(9000);
   });
 
+  it('allocates what the file holds, not what it states', () => {
+    const file = buildCfb([
+      { name: 'EncryptedPackage', data: new Uint8Array(5000).fill(9) },
+      { name: 'EncryptionInfo', data: new Uint8Array(300).fill(7) },
+    ]);
+    const view = new DataView(file.buffer);
+    const dir = 512 + 1 * 512;
+    for (let slot = 1; slot <= 2; slot++)
+      view.setUint32(dir + slot * 128 + 120, 400 * 1024 * 1024, true);
+    const r = new CfbReader(file);
+    expect(r.readStream('EncryptedPackage')!.length).toBeLessThanOrEqual(
+      file.length,
+    );
+    expect(r.readStream('EncryptionInfo')!.length).toBeLessThanOrEqual(
+      file.length,
+    );
+  });
+
+  it('ends a chain that loops after the sectors the file has', () => {
+    const file = buildCfb([
+      { name: 'EncryptedPackage', data: new Uint8Array(9000).fill(9) },
+    ]);
+    const view = new DataView(file.buffer);
+    // The directory's own FAT entry, and the DIFAT, point at themselves.
+    view.setUint32(512 + 1 * 4, 1, true);
+    view.setUint32(68, 1, true);
+    const r = new CfbReader(file);
+    // Root + stream, once per sector the file has room for at most.
+    expect(r.streamNames().length).toBeLessThan(file.length / 512);
+  });
+
   it('rejects bytes that are not a compound file', () => {
     expect(() => new CfbReader(new TextEncoder().encode('PK not ole'))).toThrow(
       /compound file/,
@@ -162,6 +193,34 @@ describe('Agile decryption', () => {
     );
     expect(info.password.spinCount).toBe(77); // not silently weakened
     expect(info.keyData.keyBits).toBe(256);
+  });
+
+  it('refuses key parameters no reader should spend time on', async () => {
+    const file = await buildEncryptedDocx(plain(), 'pw');
+    const info = new CfbReader(file).readStream('EncryptionInfo')!;
+    const xml = new TextDecoder().decode(info.subarray(8));
+    const withXml = (next: string) => {
+      const body = new TextEncoder().encode(next);
+      const out = new Uint8Array(8 + body.length);
+      out.set(info.subarray(0, 8));
+      out.set(body, 8);
+      return out;
+    };
+    const swap = (from: string, to: string) => {
+      expect(xml).toContain(from);
+      return () => parseEncryptionInfo(withXml(xml.replaceAll(from, to)));
+    };
+    // Office's own ceiling is ten million rounds.
+    expect(swap('spinCount="50"', 'spinCount="10000000"')).not.toThrow();
+    expect(swap('spinCount="50"', 'spinCount="10000001"')).toThrow(/spin/);
+    expect(swap('spinCount="50"', 'spinCount="1e999"')).toThrow(/spin/);
+    expect(swap('spinCount="50"', 'spinCount="-1"')).toThrow(/spin/);
+    expect(swap('hashSize="64"', 'hashSize="1e12"')).toThrow(/hash size/);
+    expect(swap('keyBits="256"', 'keyBits="8e12"')).toThrow(/key size/);
+    expect(swap('blockSize="16"', 'blockSize="8e12"')).toThrow(/block size/);
+    expect(() =>
+      parseEncryptionInfo(withXml(xml + ' '.repeat(70_000))),
+    ).toThrow(/too long/);
   });
 
   it('refuses non-Agile encryption instead of guessing', () => {

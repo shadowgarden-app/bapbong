@@ -100,10 +100,41 @@ const attr = (xml: string, tag: string, name: string): string | undefined => {
   return new RegExp(`\\b${name}="([^"]*)"`).exec(el)?.[1];
 };
 
+/** [MS-OFFCRYPTO] ST_SpinCount tops out at ten million rounds, and so does
+ *  Office's own setting; its default is 100 000. A file asking for more is
+ *  not asking a password reader for anything but its time. */
+const MAX_SPIN_COUNT = 10_000_000;
+
+/** EncryptionInfo is a page of XML; the patterns above re-scan it per
+ *  attribute. */
+const MAX_INFO_BYTES = 64 * 1024;
+
+const HASH_BYTES: Record<string, number> = {
+  'SHA-1': 20,
+  'SHA-256': 32,
+  'SHA-384': 48,
+  'SHA-512': 64,
+};
+
+/** The numbers a key spec drives loops and allocations with, held to what
+ *  AES and the hash allow — they come from the file. */
+function checkKeySpec(spec: KeyDataSpec): void {
+  if (![128, 192, 256].includes(spec.keyBits))
+    throw new DocxCryptoError(`unsupported key size: ${spec.keyBits}`);
+  if (spec.blockSize !== 16)
+    throw new DocxCryptoError(`unsupported block size: ${spec.blockSize}`);
+  if (spec.hashSize !== HASH_BYTES[webcryptoHash(spec.hashAlgorithm)])
+    throw new DocxCryptoError(
+      `hash size ${spec.hashSize} is not ${spec.hashAlgorithm}'s`,
+    );
+}
+
 /** Parse the EncryptionInfo stream. Throws for anything that isn't the Agile
  *  scheme (Word 2007's "Standard" RC4/AES is a different, older layout). */
 export function parseEncryptionInfo(stream: Uint8Array): AgileEncryptionInfo {
   if (stream.length < 8) throw new DocxCryptoError('EncryptionInfo too short');
+  if (stream.length > MAX_INFO_BYTES)
+    throw new DocxCryptoError('EncryptionInfo too long');
   const view = new DataView(
     stream.buffer,
     stream.byteOffset,
@@ -145,7 +176,7 @@ export function parseEncryptionInfo(stream: Uint8Array): AgileEncryptionInfo {
   if (!/ChainingModeCBC/i.test(chaining))
     throw new DocxCryptoError(`unsupported chaining mode: ${chaining}`);
 
-  return {
+  const info: AgileEncryptionInfo = {
     keyData: {
       saltValue: bin('keyData', 'saltValue'),
       blockSize: num('keyData', 'blockSize', 16),
@@ -171,6 +202,16 @@ export function parseEncryptionInfo(stream: Uint8Array): AgileEncryptionInfo {
       encryptedKeyValue: bin('encryptedKey', 'encryptedKeyValue'),
     },
   };
+  checkKeySpec(info.keyData);
+  checkKeySpec(info.password);
+  const { spinCount } = info.password;
+  if (
+    !Number.isInteger(spinCount) ||
+    spinCount < 0 ||
+    spinCount > MAX_SPIN_COUNT
+  )
+    throw new DocxCryptoError(`unsupported spin count: ${spinCount}`);
+  return info;
 }
 
 /** A standalone ArrayBuffer copy of a view. WebCrypto's BufferSource wants a
