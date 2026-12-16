@@ -23,6 +23,7 @@
 import {
   MATH_ALPHABETS,
   astToLinear,
+  isEqRow,
   mathLetters,
   type EqNode,
 } from '@shadow-garden/bapbong-contracts';
@@ -335,7 +336,9 @@ export function mtefToAst(mtef: Uint8Array): EqNode[] | null {
       return row;
     };
     const ast = rowOf(objects());
-    return ast.length ? ast : null;
+    // isEqRow also turns away nesting no equation has: the layout, the editor
+    // and the export all walk this tree by recursion.
+    return ast.length && isEqRow(ast) ? ast : null;
   } catch {
     return null;
   }

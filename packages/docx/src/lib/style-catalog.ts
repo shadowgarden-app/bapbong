@@ -11,6 +11,7 @@
  */
 import JSZip from 'jszip';
 import { importDocx } from './docx.js';
+import { readEntry } from './zip-limits.js';
 
 /** One style of `word/styles.xml`. */
 export interface DocumentStyle {
@@ -108,7 +109,7 @@ export async function styleFormatting(
   const probe = new JSZip();
   for (const path of STYLE_PARTS) {
     const part = source.file(path);
-    if (part) probe.file(path, await part.async('uint8array'));
+    if (part) probe.file(path, await readEntry(part, 'uint8array'));
   }
   probe.file(
     'word/document.xml',

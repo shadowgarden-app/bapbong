@@ -72,6 +72,20 @@ describe('schema', () => {
       });
     });
 
+    it('puts no href on the page that a click should not follow', () => {
+      const attrsOf = (href: string) =>
+        (
+          schema.marks.link.spec.toDOM!(
+            schema.marks.link.create({ href }),
+            true,
+          ) as unknown as [string, Record<string, string>]
+        )[1];
+      expect(attrsOf('https://x.vn/a')['href']).toBe('https://x.vn/a');
+      expect(attrsOf('#_Toc1')['href']).toBe('#_Toc1');
+      expect(attrsOf('javascript:alert(1)')).not.toHaveProperty('href');
+      expect(attrsOf('file:///C:/a.exe')).not.toHaveProperty('href');
+    });
+
     it('accepts only http(s)/mailto/#anchor link hrefs', () => {
       const a = rules(schema.marks.link.spec as never).get('a[href]')!;
       // Pasted HTML carries no w:tgtFrame equivalent unless it came from us.

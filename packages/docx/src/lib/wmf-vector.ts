@@ -173,6 +173,10 @@ function colorref(v: number): number {
   return ((v & 0xff) << 16) | (v & 0xff00) | ((v >> 16) & 0xff);
 }
 
+/** Objects alive at once in a preview — MathType keeps a handful. Finding a
+ *  free slot walks them all, for every object the file creates. */
+const MAX_OBJECTS = 1024;
+
 const DEFAULT_FONT: Font = {
   kind: 'font',
   height: -12,
@@ -238,6 +242,8 @@ export function wmfVectorImage(bytes: Uint8Array): WmfVectorImage | null {
     if (size < 6 || off + size > bytes.length) return null;
     const p = off + 6; // parameter bytes
     const paramLen = size - 6;
+
+    if (objects.length > MAX_OBJECTS) return null;
 
     switch (fn) {
       case FN.EOF:

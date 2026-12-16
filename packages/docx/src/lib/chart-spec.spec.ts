@@ -189,4 +189,27 @@ describe('parseChartSpec', () => {
       ),
     ).toBeNull();
   });
+
+  it('does not build the points a cache only claims to have', () => {
+    const claiming = (n: string) =>
+      parseChartSpec(
+        LINE.replaceAll('<c:ptCount val="3"/>', `<c:ptCount val="${n}"/>`),
+        theme,
+      )!;
+    // A whole-column reference: a million rows stated, three filled.
+    expect(claiming('1048576').groups[0].series[0].values).toHaveLength(3);
+    expect(claiming('1e300').groups[0].series[0].values).toHaveLength(3);
+    // Blanks at the end of an ordinary range are part of the chart.
+    expect(claiming('5').groups[0].series[0].values).toHaveLength(5);
+    // A point placed past any list: the chart keeps its placeholder.
+    expect(() =>
+      parseChartSpec(
+        LINE.replaceAll('<c:ptCount val="3"/>', '').replaceAll(
+          '<c:pt idx="2"',
+          '<c:pt idx="2000000000"',
+        ),
+        theme,
+      ),
+    ).toThrow(/points/);
+  });
 });

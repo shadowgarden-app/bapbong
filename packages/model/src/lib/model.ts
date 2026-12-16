@@ -3,7 +3,23 @@ import {
   astToLinear,
   hexColor,
   isEqRow,
+  isSafeHref,
 } from '@shadow-garden/bapbong-contracts';
+import { pastedCarry, safeCarry } from './carry.js';
+import {
+  MAX_COLSPAN,
+  MAX_ROWSPAN,
+  pastedColor,
+  pastedHeight,
+  pastedLook,
+  pastedMarkFont,
+  pastedNumber,
+  pastedNumbers,
+  pastedSide,
+  pastedSides,
+  pastedSpan,
+  pastedWidths,
+} from './pasted.js';
 
 /** Structural view of a DOM element — this package has no DOM lib, so parseDOM
  *  getAttrs callbacks narrow structurally (same idiom as the footnote mark). */
@@ -13,7 +29,9 @@ interface DomEl {
 
 /** Complex attrs ride the DOM as data-* JSON so an internal copy/paste
  *  (ProseMirror's clipboard is a toDOM → parseDOM round-trip) keeps them.
- *  External HTML simply lacks the attribute → schema default. */
+ *  External HTML usually lacks the attribute → schema default — but a page may
+ *  set it to anything, so every value goes through the reader for its shape
+ *  (pasted.ts, carry.ts). */
 function dataJson(el: unknown, name: string): unknown {
   const raw = (el as DomEl).getAttribute(name);
   if (!raw) return null;
@@ -24,6 +42,8 @@ function dataJson(el: unknown, name: string): unknown {
   }
 }
 
+const BOX = ['top', 'bottom', 'left', 'right'];
+
 /** getAttrs for pasted <p>/<h1>–<h6>: heading level from the tag, alignment
  *  from inline style. Everything else keeps its schema default. */
 function pastedParagraphAttrs(el: unknown, heading: number | null) {
@@ -32,11 +52,13 @@ function pastedParagraphAttrs(el: unknown, heading: number | null) {
   return {
     heading,
     align: m ? m[1].toLowerCase() : null,
-    borders: dataJson(el, 'data-borders'),
-    markFont: dataJson(el, 'data-mark-font'),
-    carry: dataJson(el, 'data-carry'),
+    borders: pastedSides(dataJson(el, 'data-borders'), BOX),
+    markFont: pastedMarkFont(dataJson(el, 'data-mark-font')),
+    carry: pastedCarry(dataJson(el, 'data-carry'), ['pPr', 'markRPr'], true),
   };
 }
+
+const LTRB = ['l', 't', 'r', 'b'];
 
 /** Pasted <img>: only embedded bitmaps survive. Remote URLs are rejected —
  *  the canvas painter can't reliably fetch them (CORS) and DOCX export embeds
@@ -55,9 +77,9 @@ function pastedImageAttrs(el: unknown) {
     title: e.getAttribute('title'),
     width: dim(e.getAttribute('width')),
     height: dim(e.getAttribute('height')),
-    crop: dataJson(el, 'data-crop'),
-    outline: dataJson(el, 'data-outline'),
-    effectExtent: dataJson(el, 'data-effect-extent'),
+    crop: pastedNumbers(dataJson(el, 'data-crop'), LTRB, true),
+    outline: pastedSide(dataJson(el, 'data-outline')) ?? null,
+    effectExtent: pastedNumbers(dataJson(el, 'data-effect-extent'), LTRB, true),
   };
 }
 
@@ -71,33 +93,33 @@ function pastedLinkAttrs(el: unknown) {
     : (false as const);
 }
 
+/** An attribute that says one of `values`, or null. */
+const oneOf = (v: string | null, values: readonly string[]): string | null =>
+  v !== null && values.includes(v) ? v : null;
+
 /** getAttrs for <td>/<th>: spans from standard attributes, the rich cell
  *  attrs from their data-* JSON carriers, the fill from inline style. */
 function pastedCellAttrs(el: unknown) {
   const e = el as DomEl;
-  const span = (name: string) => {
-    const n = parseInt(e.getAttribute(name) ?? '1', 10);
-    return Number.isFinite(n) && n > 0 ? n : 1;
-  };
   const style = e.getAttribute('style') ?? '';
   const bg = /(?:^|;)\s*background-color\s*:\s*([^;]+)/i.exec(style);
   return {
-    colspan: span('colspan'),
-    rowspan: span('rowspan'),
-    colwidth: dataJson(el, 'data-colwidth'),
+    colspan: pastedSpan(e.getAttribute('colspan'), MAX_COLSPAN),
+    rowspan: pastedSpan(e.getAttribute('rowspan'), MAX_ROWSPAN),
+    colwidth: pastedWidths(dataJson(el, 'data-colwidth')),
     background: bg
-      ? bg[1].trim()
+      ? pastedColor(bg[1])
       : e.getAttribute('data-background') === 'none'
         ? false
         : null,
     vAlign:
       e.getAttribute('data-valign') === 'none'
         ? false
-        : e.getAttribute('data-valign'),
-    borders: dataJson(el, 'data-borders'),
-    diagonals: dataJson(el, 'data-diagonals'),
-    padding: dataJson(el, 'data-padding'),
-    carry: dataJson(el, 'data-carry'),
+        : oneOf(e.getAttribute('data-valign'), ['center', 'bottom']),
+    borders: pastedSides(dataJson(el, 'data-borders'), BOX),
+    diagonals: pastedSides(dataJson(el, 'data-diagonals'), ['tl2br', 'br2tl']),
+    padding: pastedNumbers(dataJson(el, 'data-padding'), BOX),
+    carry: pastedCarry(dataJson(el, 'data-carry'), ['tcPr']),
   };
 }
 
@@ -453,7 +475,17 @@ export const schema = new Schema({
       group: 'inline',
       atom: true,
       attrs: { kind: {} },
-      parseDOM: [{ tag: 'span[data-page-field]' }],
+      parseDOM: [
+        {
+          tag: 'span[data-page-field]',
+          getAttrs: (el) => ({
+            kind:
+              (el as DomEl).getAttribute('data-page-field') === 'pages'
+                ? 'pages'
+                : 'page',
+          }),
+        },
+      ],
       toDOM: (node) => [
         'span',
         { 'data-page-field': String(node.attrs['kind']) },
@@ -502,13 +534,20 @@ export const schema = new Schema({
         {
           tag: 'table',
           getAttrs: (el) => ({
-            borders: dataJson(el, 'data-borders'),
-            cellPadding: dataJson(el, 'data-cell-padding'),
-            align: (el as DomEl).getAttribute('data-align'),
-            indent: dataJson(el, 'data-indent'),
+            borders: pastedSides(dataJson(el, 'data-borders'), [
+              ...BOX,
+              'insideH',
+              'insideV',
+            ]),
+            cellPadding: pastedNumbers(dataJson(el, 'data-cell-padding'), BOX),
+            align: oneOf((el as DomEl).getAttribute('data-align'), [
+              'center',
+              'right',
+            ]),
+            indent: pastedNumber(dataJson(el, 'data-indent')),
             styleId: (el as DomEl).getAttribute('data-style-id'),
-            look: dataJson(el, 'data-look'),
-            carry: dataJson(el, 'data-carry'),
+            look: pastedLook(dataJson(el, 'data-look')),
+            carry: pastedCarry(dataJson(el, 'data-carry'), ['tblPr'], true),
           }),
         },
       ],
@@ -545,8 +584,8 @@ export const schema = new Schema({
           getAttrs: (el) => ({
             header: (el as DomEl).getAttribute('data-header') === 'true',
             cantSplit: (el as DomEl).getAttribute('data-cant-split') === 'true',
-            height: dataJson(el, 'data-height'),
-            carry: dataJson(el, 'data-carry'),
+            height: pastedHeight(dataJson(el, 'data-height')),
+            carry: pastedCarry(dataJson(el, 'data-carry'), ['trPr', 'tblPrEx']),
           }),
         },
       ],
@@ -692,7 +731,7 @@ export const schema = new Schema({
           style: 'font-size',
           getAttrs: (value) => {
             const pt = parseFloat(value as string);
-            return Number.isNaN(pt) ? false : { size: pt };
+            return Number.isFinite(pt) ? { size: pt } : false;
           },
         },
       ],
@@ -860,10 +899,13 @@ export const schema = new Schema({
       inclusive: false,
       parseDOM: [{ tag: 'a[href]', getAttrs: pastedLinkAttrs }],
       toDOM(mark) {
+        const href = mark.attrs['href'] as string;
         return [
           'a',
           {
-            href: mark.attrs['href'] as string,
+            // A file may link to anything, `javascript:` included; the mark
+            // keeps it for the save, the page gets only what may be followed.
+            ...(isSafeHref(href) ? { href } : {}),
             rel: 'noopener',
             target: '_blank',
             ...(mark.attrs['targetFrame']
@@ -893,9 +935,11 @@ export const schema = new Schema({
               (el as { getAttribute(n: string): string | null }).getAttribute(
                 n,
               );
+            const id = get('data-footnote-id');
             return {
               num: Number(get('data-footnote')) || 0,
-              id: get('data-footnote-id'),
+              // A w:id is an integer, and is written back as it stands.
+              id: id !== null && /^-?\d{1,10}$/.test(id) ? id : null,
             };
           },
         },
@@ -928,12 +972,13 @@ export const schema = new Schema({
       parseDOM: [
         {
           tag: 'span[data-carry-rpr]',
-          getAttrs: (el) => ({
-            xml:
-              (el as { getAttribute(n: string): string | null }).getAttribute(
-                'data-carry-rpr',
-              ) ?? '',
-          }),
+          getAttrs: (el) => {
+            const xml = safeCarry(
+              'rPr',
+              (el as DomEl).getAttribute('data-carry-rpr'),
+            );
+            return xml ? { xml } : false;
+          },
         },
       ],
     },

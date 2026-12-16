@@ -5607,7 +5607,9 @@ function toLetters(n: number): string {
  *  the model keeps the raw fmt string, so nothing is lost by rendering it
  *  conservatively. */
 export function formatPageNumber(n: number, fmt?: string): string {
-  if (n < 1) return String(n);
+  // Word writes neither letters nor roman numerals past 32767; a section
+  // may state any start, and both spell it out symbol by symbol.
+  if (n < 1 || n > 32767) return String(n);
   switch (fmt) {
     case 'upperRoman':
       return toRoman(n);

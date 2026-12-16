@@ -280,4 +280,15 @@ describe('renderChart', () => {
       expect.arrayContaining(['2011', '2012', '2013']),
     );
   });
+
+  it('draws minor gridlines for any unit the file states, and stops', () => {
+    const withMinor = (minorUnit: number) => {
+      const spec = chart({ series: [series({ values: [1, 2, 3] })] });
+      spec.axes[1] = { ...spec.axes[1], minorGridlines: grid, minorUnit };
+      return renderChart(spec, 400, 300, measure).ops.length;
+    };
+    // No step, a step back: the automatic unit. One too fine: an end.
+    expect(withMinor(0)).toBe(withMinor(-1));
+    expect(withMinor(1e-300)).toBeLessThan(2000);
+  });
 });

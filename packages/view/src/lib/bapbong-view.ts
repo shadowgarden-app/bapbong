@@ -74,6 +74,17 @@ export class BapbongView {
     return this.core.exportDocx();
   }
 
+  /** Addresses of the pictures this document links to and that are held back
+   *  (see the `externalImages` option). */
+  blockedImages(): string[] {
+    return this.core.blockedImages();
+  }
+
+  /** Fetch and paint linked pictures — these addresses, or all held back. */
+  loadExternalImages(srcs?: readonly string[]): void {
+    this.core.loadExternalImages(srcs);
+  }
+
   /** Scroll so the caret at doc position `pos` sits `topMargin` px from the top. */
   scrollToPos(pos: number, topMargin?: number): void {
     this.core.scrollToPos(pos, topMargin);

@@ -78,6 +78,27 @@ describe('mtefToLinear', () => {
     expect(mtefToLinear(new Uint8Array([4, 1, 0, 3, 0, 0]))).toBeNull();
     expect(mtefToLinear(stream([99, 0]))).toBeNull();
   });
+
+  it('keeps the picture of an equation nested past any real one', () => {
+    const frac = (num: number[]): number[] => [
+      ...[3, 0, 11, 0, 0],
+      ...line(num),
+      ...line(chr(8, '2')),
+      0,
+    ];
+    const nested = (n: number) => {
+      let body = chr(3, 'x');
+      for (let i = 0; i < n; i++) body = frac(body);
+      return stream(body);
+    };
+    expect(mtefToLinear(nested(20))).not.toBeNull();
+    expect(mtefToLinear(nested(300))).toBeNull();
+    // Scripts nest without nesting records: each takes the last as its base.
+    const script = [3, 0, 28, 0, 0, ...nullLine(), ...line(chr(8, '2')), 0];
+    expect(
+      mtefToLinear(stream(chr(3, 'x'), ...Array(3000).fill(script))),
+    ).toBeNull();
+  });
 });
 
 describe('mtefFromWmf', () => {

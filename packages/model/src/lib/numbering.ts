@@ -90,6 +90,9 @@ function toRoman(n: number): string {
 }
 
 function formatCounter(n: number, fmt: string): string {
+  // Word counts lists to 32767; a file may state any start, infinity
+  // included, and letters and roman numerals are spelled out symbol by symbol.
+  if (n > 32767) return String(n);
   switch (fmt) {
     case 'lowerLetter':
       return toLetters(n).toLowerCase();

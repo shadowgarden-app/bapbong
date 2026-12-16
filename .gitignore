@@ -61,5 +61,12 @@ apps/playground/public/*.pdf
 packages/mcp/dist-shim
 apps/desktop/shim
 
-# signing credentials (apps/desktop/scripts/release.sh)
-.env.release
+# Secrets: environment files, signing keys and certificates. The repo is
+# public; an example file with no values in it may be tracked.
+.env
+.env.*
+!.env.example
+!.env.*.example
+*.pem
+*.key
+*.p8

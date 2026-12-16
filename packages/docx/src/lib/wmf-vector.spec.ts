@@ -257,4 +257,14 @@ describe('wmfVectorImage', () => {
     expect(wmfVectorImage(wmf([...SET_WINDOW, rec(0x012d, [3])]))).toBeNull();
     expect(wmfVectorImage(wmf([...SET_WINDOW, rec(0x01f0, [0])]))).toBeNull();
   });
+
+  it('gives up on a file that only piles up objects', () => {
+    const pen = rec(0x02fa, [0, 1, 0, 0, 0]);
+    expect(
+      wmfVectorImage(wmf([...SET_WINDOW, ...Array(900).fill(pen)])),
+    ).not.toBeNull();
+    expect(
+      wmfVectorImage(wmf([...SET_WINDOW, ...Array(1100).fill(pen)])),
+    ).toBeNull();
+  });
 });

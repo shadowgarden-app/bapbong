@@ -72,6 +72,9 @@ class RecordingCtx {
   rect(...args: unknown[]) {
     this.record('rect', args);
   }
+  arc(...args: unknown[]) {
+    this.record('arc', args);
+  }
   ellipse(...args: unknown[]) {
     this.record('ellipse', args);
   }
@@ -911,6 +914,82 @@ describe('CanvasPainter', () => {
       const draw = ctxAt(container, 0).of('drawImage')[0];
       // x, baselineY (20 + 12) − height 10 = 22, w, h
       expect(draw.args.slice(1)).toEqual([30, 22, 40, 10]);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('asks for a linked picture only when the host allows it', () => {
+    const asked: string[] = [];
+    class FakeImage {
+      complete = false;
+      naturalWidth = 0;
+      set src(v: string) {
+        asked.push(v);
+      }
+    }
+    const pixel = 'https://example.com/pixel.png';
+    const layout: ResolvedLayout = {
+      pages: [
+        {
+          ...page([
+            {
+              ...helloLine,
+              segments: [],
+              images: [
+                { x: 30, src: pixel, width: 40, height: 10 },
+                { x: 80, src: 'data:img', width: 40, height: 10 },
+              ],
+            },
+          ]),
+          floats: [
+            { x: 0, y: 0, width: 100, height: 40, src: pixel },
+            {
+              x: 0,
+              y: 60,
+              width: 100,
+              height: 40,
+              src: '',
+              vector: {
+                width: 100,
+                height: 40,
+                ops: [
+                  {
+                    kind: 'image',
+                    x: 0,
+                    y: 0,
+                    width: 50,
+                    height: 20,
+                    src: pixel,
+                  },
+                ],
+              },
+            },
+          ],
+        },
+      ],
+    };
+    vi.stubGlobal('Image', FakeImage);
+    try {
+      const { painter, container } = setup();
+      painter.paint(layout, { devicePixelRatio: 1 });
+      expect(asked).toEqual(['data:img']);
+      // Each of the three shows it is there: the placeholder's frame.
+      const frames = ctxAt(container, 0)
+        .of('fillRect')
+        .filter((c) => c.fillStyle === '#f2f2f2');
+      expect(frames).toHaveLength(3);
+
+      let allow = false;
+      const open = new CanvasPainter(makeContainer() as never, {
+        createCanvas: () => makeCanvas() as never,
+        allowImage: () => allow,
+      });
+      open.paint(layout, { devicePixelRatio: 1 });
+      expect(asked).toEqual(['data:img']);
+      allow = true;
+      open.paint(layout, { devicePixelRatio: 1 });
+      expect(asked.slice(1).sort()).toEqual(['data:img', pixel]);
     } finally {
       vi.unstubAllGlobals();
     }

@@ -479,19 +479,36 @@ const numOf = (el: OoxmlNode | undefined, tag: string): number | undefined => {
 
 // ── data ────────────────────────────────────────────────────────────────────
 
+/** Points one chart may hold, all its caches together. The counts are numbers
+ *  the file states, each a list to build; a chart past this keeps its
+ *  placeholder (parseChartSpec's caller answers the throw with it). */
+const MAX_POINTS = 1_000_000;
+/** A reference to a whole column states a million points and lists the few
+ *  that are filled: past this many, the blanks after the last one go. */
+const BLANK_TAIL = 32_000;
+let pointsLeft = MAX_POINTS;
+
 /** A cache's points by index: c:strCache / c:numCache / c:strLit / c:numLit. */
 function cachePoints(cache: OoxmlNode | undefined): {
   count: number;
   pts: Map<number, string>;
 } {
   const pts = new Map<number, string>();
+  let last = -1;
   for (const pt of children(cache, 'c:pt')) {
     const idx = Number(attrOf(pt, 'idx'));
     const v = child(pt, 'c:v')?.text;
-    if (Number.isFinite(idx) && v !== undefined) pts.set(idx, String(v));
+    if (!Number.isFinite(idx) || v === undefined) continue;
+    pts.set(idx, String(v));
+    last = Math.max(last, idx);
   }
   const declared = numOf(cache, 'c:ptCount');
-  const count = declared ?? (pts.size ? Math.max(...pts.keys()) + 1 : 0);
+  const count =
+    declared === undefined || declared > BLANK_TAIL
+      ? Math.min(last + 1, declared ?? Infinity)
+      : declared;
+  if (count > pointsLeft) throw new Error('too many chart points');
+  pointsLeft -= Math.max(0, count);
   return { count, pts };
 }
 
@@ -670,6 +687,7 @@ export function parseChartSpec(
   xml: string,
   theme: ChartTheme,
 ): ChartSpec | null {
+  pointsLeft = MAX_POINTS;
   const space = child(parseXml(xml), 'c:chartSpace');
   const chart = child(space, 'c:chart');
   const plot = child(chart, 'c:plotArea');
@@ -781,10 +799,11 @@ export function parseChartSpec(
       // A pie (or any varyColors group of one series) colours every point.
       if (varyColors && filled && children(g, 'c:ser').length === 1) {
         const n = values.length;
+        const byIdx = new Map(points.map((p) => [p.idx, p]));
         for (let i = 0; i < n; i++) {
-          if (points.some((p) => p.idx === i && p.fill !== undefined)) continue;
+          const existing = byIdx.get(i);
+          if (existing?.fill !== undefined) continue;
           const c = seriesColor(theme, style, i, n);
-          const existing = points.find((p) => p.idx === i);
           if (existing) existing.fill = d.seriesFill(c);
           else
             points.push({

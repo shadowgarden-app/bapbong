@@ -36,6 +36,7 @@ import {
   type CarriedRel,
   type PartSink,
 } from './package-parts.js';
+import { readEntry } from './zip-limits.js';
 
 /**
  * DOCX export (round-trip). Phases:
@@ -321,7 +322,7 @@ function anchorXml(
         ? 'margin'
         : 'paragraph';
   const posH = float['hAlign']
-    ? `<wp:align>${float['hAlign']}</wp:align>`
+    ? `<wp:align>${esc(String(float['hAlign']))}</wp:align>`
     : `<wp:posOffset>${pxToEmu((float['hOffset'] as number) ?? 0)}</wp:posOffset>`;
   const posV = `<wp:posOffset>${pxToEmu((float['vOffset'] as number) ?? 0)}</wp:posOffset>`;
   const wrap =
@@ -669,12 +670,12 @@ function imageXml(node: PMNode, ctx: ExportCtx): string {
     color: string;
   } | null;
   const ln = outline
-    ? `<a:ln w="${pxToEmu(outline.width)}"><a:solidFill><a:srgbClr val="${outline.color.replace('#', '')}"/></a:solidFill>` +
+    ? `<a:ln w="${pxToEmu(outline.width)}"><a:solidFill><a:srgbClr val="${esc(outline.color.replace('#', ''))}"/></a:solidFill>` +
       `${outline.style === 'dashed' ? '<a:prstDash val="dash"/>' : ''}</a:ln>`
     : '';
   const background = node.attrs['background'] as string | null;
   const bgFill = background
-    ? `<a:solidFill><a:srgbClr val="${background.replace('#', '')}"/></a:solidFill>`
+    ? `<a:solidFill><a:srgbClr val="${esc(background.replace('#', ''))}"/></a:solidFill>`
     : '';
   const graphic =
     `<a:graphic><a:graphicData uri="${PIC_NS}"><pic:pic>` +
@@ -807,7 +808,7 @@ function inlineXml(node: PMNode, ctx: ExportCtx): string {
       // footnotes.xml rides the carry package byte-for-byte, so the
       // reference must name the ORIGINAL w:id — the display number only
       // coincides with it when the source ids happen to be 1..N.
-      return `<w:r>${runProps(node.marks, ctx.autoColor)}<w:footnoteReference w:id="${(fn.attrs['id'] as string | null) ?? NEW_NOTE_IDS.get(ctx)?.get(Number(fn.attrs['num'])) ?? fn.attrs['num']}"/></w:r>`;
+      return `<w:r>${runProps(node.marks, ctx.autoColor)}<w:footnoteReference w:id="${esc(String(fn.attrs['id'] ?? NEW_NOTE_IDS.get(ctx)?.get(Number(fn.attrs['num'])) ?? fn.attrs['num']))}"/></w:r>`;
     return `<w:r>${runProps(node.marks, ctx.autoColor)}<w:t xml:space="preserve">${esc(node.text ?? '')}</w:t></w:r>`;
   }
   return '';
@@ -1009,7 +1010,7 @@ function spacingXml(sp: ExportSpacing | null): string {
     at.push(
       `w:line="${auto ? Math.round(sp.line * 240) : pxToTwips(sp.line)}"`,
     );
-    at.push(`w:lineRule="${sp.lineRule ?? 'auto'}"`);
+    at.push(`w:lineRule="${esc(sp.lineRule ?? 'auto')}"`);
   }
   return at.length ? `<w:spacing ${at.join(' ')}/>` : '';
 }
@@ -1031,7 +1032,7 @@ function paraProps(node: PMNode, ctx: ExportCtx): string {
   // referenced style exists in styles.xml (generated from scratch, or merged
   // into a carried package that lacks it).
   const pStyle = writtenStyleId(node) ?? ownStyleId(node, ctx);
-  if (pStyle) out.push(`<w:pStyle w:val="${pStyle}"/>`);
+  if (pStyle) out.push(`<w:pStyle w:val="${esc(pStyle)}"/>`);
   // CT_PPr schema order: keepNext, keepLines, pageBreakBefore, widowControl.
   if (a['keepNext']) out.push('<w:keepNext/>');
   if (a['keepLines']) out.push('<w:keepLines/>');
@@ -1067,8 +1068,8 @@ function paraProps(node: PMNode, ctx: ExportCtx): string {
     const stops = tabs
       .map(
         (t) =>
-          `<w:tab w:val="${t.val}" w:pos="${pxToTwips(t.pos)}"${
-            t.leader ? ` w:leader="${t.leader}"` : ''
+          `<w:tab w:val="${esc(t.val)}" w:pos="${pxToTwips(t.pos)}"${
+            t.leader ? ` w:leader="${esc(t.leader)}"` : ''
           }/>`,
       )
       .join('');
@@ -1097,7 +1098,7 @@ function paraProps(node: PMNode, ctx: ExportCtx): string {
   if (a['contextualSpacing']) out.push('<w:contextualSpacing/>');
   const align = a['align'] as string | null;
   if (align)
-    out.push(`<w:jc w:val="${align === 'justify' ? 'both' : align}"/>`);
+    out.push(`<w:jc w:val="${align === 'justify' ? 'both' : esc(align)}"/>`);
   // Carry-through fidelity: unmodelled pPr children, then the paragraph
   // mark's w:rPr — its font from `markFont` (the model's reading, which the
   // font commands edit the way Word re-sizes a selected ¶), the rest of it
@@ -1372,7 +1373,7 @@ function bordersXml(
         side.color === '#b0b0b0' ? 'auto' : side.color.replace(/^#/, '');
       // w:space is points; the model keeps px (see parseBorderSide).
       const space = side.space ? Math.round(side.space * (72 / 96)) : 0;
-      return `<w:${s} w:val="${BORDER_STYLE_OUT[side.style] ?? 'single'}" w:sz="${sz}" w:space="${space}" w:color="${color}"/>`;
+      return `<w:${s} w:val="${BORDER_STYLE_OUT[side.style] ?? 'single'}" w:sz="${sz}" w:space="${space}" w:color="${esc(color)}"/>`;
     })
     .join('');
   return inner ? `<${tag}>${inner}</${tag}>` : '';
@@ -1414,12 +1415,12 @@ function cellXml(cell: PMNode, ctx: ExportCtx): string {
   // style's fill too. Same for vAlign's reset, whose spelling is "top".
   if (bg)
     pr.push(
-      `<w:shd w:val="clear" w:color="auto" w:fill="${bg.replace(/^#/, '')}"/>`,
+      `<w:shd w:val="clear" w:color="auto" w:fill="${esc(bg.replace(/^#/, ''))}"/>`,
     );
   else if (bg === false)
     pr.push('<w:shd w:val="clear" w:color="auto" w:fill="auto"/>');
   const vAlign = a['vAlign'] as string | false | null;
-  if (vAlign) pr.push(`<w:vAlign w:val="${vAlign}"/>`);
+  if (vAlign) pr.push(`<w:vAlign w:val="${esc(vAlign)}"/>`);
   else if (vAlign === false) pr.push('<w:vAlign w:val="top"/>');
   const padding = a['padding'] as {
     left?: number;
@@ -1552,7 +1553,7 @@ function tableXml(node: PMNode, ctx: ExportCtx): string {
   // policy as rPr.
   const carry = a['carry'] as { tblPr?: string } | null;
   if (carry?.tblPr) pr.push(carry.tblPr);
-  if (a['align']) pr.push(`<w:jc w:val="${a['align']}"/>`);
+  if (a['align']) pr.push(`<w:jc w:val="${esc(String(a['align']))}"/>`);
   const borders = a['borders'] as TableBorders | null;
   if (borders) pr.push(bordersXml('w:tblBorders', borders, TABLE_SIDES));
   const pad = a['cellPadding'] as {
@@ -2317,7 +2318,7 @@ export async function exportDocx(
     // E4: start from the original package so unmodelled parts survive.
     const carry = opts.carry;
     for (const [path, f] of Object.entries(carry.files)) {
-      if (!f.dir) zip.file(path, await f.async('uint8array'));
+      if (!f.dir) zip.file(path, await readEntry(f, 'uint8array'));
     }
     const ct = await carry.file('[Content_Types].xml')?.async('string');
     zip.file(

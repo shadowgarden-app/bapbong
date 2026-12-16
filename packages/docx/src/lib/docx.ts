@@ -1,4 +1,4 @@
-import JSZip from 'jszip';
+import type JSZip from 'jszip';
 import { Node as PMNode, Mark, Schema } from 'prosemirror-model';
 import {
   DocxImportError,
@@ -7,6 +7,7 @@ import {
   sniffDocx,
 } from './sniff.js';
 import { decryptOfficeFile, WrongPasswordError } from './crypto-docx.js';
+import { openDocxZip, readEntry } from './zip-limits.js';
 
 /** Decrypt a password-protected document, mapping the crypto layer's failures
  *  onto the classified import errors a shell already handles. */
@@ -1068,6 +1069,8 @@ async function loadChartParts(zip: JSZip): Promise<Map<string, CarriedPart[]>> {
   );
   if (relsFiles.length === 0) return out;
   let types: ReturnType<typeof parseContentTypes> | undefined;
+  // Read once per package: many charts may reach the same workbook.
+  const loaded = new Map<string, CarriedPart>();
   for (const relsPath of relsFiles) {
     const part = `word/${relsPath.slice('word/_rels/'.length, -'.rels'.length)}`;
     const rels = parseRels(part, await readPart(zip, relsPath));
@@ -1075,7 +1078,7 @@ async function loadChartParts(zip: JSZip): Promise<Map<string, CarriedPart[]>> {
       if (rel.external || rel.type !== CHART_REL || out.has(rel.target))
         continue;
       types ??= parseContentTypes(await readPart(zip, '[Content_Types].xml'));
-      const closure = await loadPartClosure(zip, rel.target, types);
+      const closure = await loadPartClosure(zip, rel.target, types, loaded);
       if (closure) out.set(rel.target, closure);
     }
   }
@@ -2533,6 +2536,8 @@ function ommlRow(node: OoxmlNode): EqNode[] {
         children(mr, 'm:e').map((e) => ommlRow(e)),
       );
       const cols = Math.max(1, ...rows.map((r) => r.length));
+      // One wide row and a million empty ones would pad out to a square.
+      if (rows.length * cols > 10_000) throw new Error(node.name);
       const cells: EqNode[][] = [];
       for (const r of rows)
         for (let c = 0; c < cols; c++) cells.push(r[c] ?? []);
@@ -2734,7 +2739,7 @@ function parseParagraph(p: OoxmlNode, ctx: Ctx): PMNode {
     // over the link — the style-chain numPr usually has none.
     if (!explicitLevel && pStyleId !== undefined) {
       const linked = ctx.numbering.levelForStyle(info.numId, pStyleId);
-      if (linked !== undefined) list.level = linked;
+      if (linked !== undefined) list.level = listLevel(linked);
     }
     const lvlPPr = ctx.numbering.levelPPr(list.numId, list.level);
     if (lvlPPr) pPrChain.splice(pPrChain.length - 1, 0, lvlPPr);
@@ -3437,6 +3442,11 @@ function parseAlign(pPr: OoxmlNode | undefined): Align | null {
   }
 }
 
+/** A w:ilvl held to the nine levels a list has (0–8): the counters are
+ *  arrays indexed by it. */
+const listLevel = (n: number): number =>
+  Number.isNaN(n) ? 0 : Math.min(8, Math.max(0, Math.trunc(n)));
+
 /** Read a paragraph's list membership (w:numPr). The marker string is NOT
  *  resolved here — the layout engine recounts markers from the doc's
  *  numbering defs every pass, so edits renumber live. */
@@ -3456,10 +3466,9 @@ function parseList(
     return null;
   }
   const ilvlAttr = attrOf(child(numPr, 'w:ilvl'), 'w:val');
-  const ilvl = Number(ilvlAttr ?? '0');
   return {
     numId,
-    level: Number.isNaN(ilvl) ? 0 : ilvl,
+    level: listLevel(Number(ilvlAttr ?? '0')),
     // A written w:ilvl is direct intent; its absence leaves room for the
     // lvl w:pStyle link to pick the level (numbered heading styles).
     explicitLevel: ilvlAttr !== undefined,
@@ -3705,6 +3714,29 @@ function pctWidth(el: OoxmlNode | undefined): number | null {
   return Number.isFinite(n) && n > 0 ? n : null;
 }
 
+/** Grid columns a table may have. Word stops at 63, HTML at 1000; spans are
+ *  numbers the file states, and a list is built for every column. */
+const MAX_GRID_COLS = 1000;
+
+/** Tallest row laid out, about sixty pages (Word's own limit is 22 inches):
+ *  a row is cut page by page for as tall as it says it is. */
+const MAX_ROW_TWIPS = 1_000_000;
+
+/** Each cell's w:gridSpan in a row: at least 1, and never more together than
+ *  {@link MAX_GRID_COLS} (real cells past it still get a column each). */
+function rowSpans(tr: OoxmlNode): number[] {
+  let col = 0;
+  return children(tr, 'w:tc').map((tc) => {
+    const raw = attrOf(child(child(tc, 'w:tcPr'), 'w:gridSpan'), 'w:val');
+    const span = Math.max(
+      1,
+      Math.min(Math.trunc(Number(raw ?? '1')) || 1, MAX_GRID_COLS - col),
+    );
+    col += span;
+    return span;
+  });
+}
+
 /** Effective per-grid-column pixel widths. Percentage-sized tables resolve
  *  against the page content width — their w:tblGrid is often a placeholder
  *  (e.g. 100 twips per column ≈ 7px, which would stack one character per
@@ -3712,8 +3744,9 @@ function pctWidth(el: OoxmlNode | undefined): number | null {
 function tableColumnWidths(tbl: OoxmlNode, grid: number[], ctx: Ctx): number[] {
   const tablePct = pctWidth(child(child(tbl, 'w:tblPr'), 'w:tblW'));
   const firstRow = children(tbl, 'w:tr')[0];
+  const spans = firstRow ? rowSpans(firstRow) : [];
   const cells = firstRow
-    ? children(firstRow, 'w:tc').map((tc) => {
+    ? children(firstRow, 'w:tc').map((tc, i) => {
         const tcPr = child(tc, 'w:tcPr');
         const tcW = child(tcPr, 'w:tcW');
         return {
@@ -3724,7 +3757,7 @@ function tableColumnWidths(tbl: OoxmlNode, grid: number[], ctx: Ctx): number[] {
             attrOf(tcW, 'w:type') !== 'pct'
               ? Number(attrOf(tcW, 'w:w') ?? '0') || 0
               : 0,
-          span: Number(attrOf(child(tcPr, 'w:gridSpan'), 'w:val') ?? '1') || 1,
+          span: spans[i],
         };
       })
     : [];
@@ -4283,20 +4316,12 @@ function parseTableRows(tbl: OoxmlNode, ctx: Ctx, tblCond: TableCond): PMNode {
   // Phase 1: logical grid — every w:tc (incl. vMerge-continue placeholders),
   // tracking each cell's starting grid column.
   const rowEls = children(tbl, 'w:tr');
-  const spanTotals = rowEls.map((tr) =>
-    children(tr, 'w:tc').reduce(
-      (n, tc) =>
-        n +
-        (Number(
-          attrOf(child(child(tc, 'w:tcPr'), 'w:gridSpan'), 'w:val') ?? '1',
-        ) || 1),
-      0,
-    ),
-  );
+  const spans = rowEls.map(rowSpans);
+  const spanTotals = spans.map((row) => row.reduce((n, span) => n + span, 0));
   // "Last column" for conditional formatting is the TABLE's right edge, not
   // the row's — a row whose cells are merged into one still has its last cell
   // sitting at the table edge.
-  const colCount = Math.max(grid.length, ...spanTotals, 0);
+  const colCount = spanTotals.reduce((m, n) => Math.max(m, n), grid.length);
   const tableLayer = ctx.tableStyles[ctx.tableStyles.length - 1];
   const logicalRows: LogicalCell[][] = rowEls.map((tr, rowIdx) => {
     const cells: LogicalCell[] = [];
@@ -4314,10 +4339,9 @@ function parseTableRows(tbl: OoxmlNode, ctx: Ctx, tblCond: TableCond): PMNode {
     );
     const rowCols = spanTotals[rowIdx];
     const rowHeader = isToggleOn(child(child(tr, 'w:trPr'), 'w:tblHeader'));
-    for (const tc of children(tr, 'w:tc')) {
+    for (const [i, tc] of children(tr, 'w:tc').entries()) {
       const tcPr = child(tc, 'w:tcPr');
-      const colspan =
-        Number(attrOf(child(tcPr, 'w:gridSpan'), 'w:val') ?? '1') || 1;
+      const colspan = spans[rowIdx][i];
       const vMergeEl = child(tcPr, 'w:vMerge');
       const vMerge = !vMergeEl
         ? null
@@ -4413,7 +4437,7 @@ function parseTableRows(tbl: OoxmlNode, ctx: Ctx, tblCond: TableCond): PMNode {
     const height =
       hv !== undefined
         ? {
-            value: twipsToPx(Number(hv)),
+            value: twipsToPx(Math.min(Number(hv), MAX_ROW_TWIPS)),
             exact: attrOf(trH, 'w:hRule') === 'exact',
           }
         : null;
@@ -4958,7 +4982,7 @@ function parseBodyBlocks(
 
 async function readPart(zip: JSZip, path: string): Promise<string | undefined> {
   const entry = zip.file(path);
-  return entry ? entry.async('string') : undefined;
+  return entry ? readEntry(entry, 'string') : undefined;
 }
 
 /** Rels file that accompanies a part: "word/header1.xml" → "word/_rels/header1.xml.rels". */
@@ -5303,22 +5327,28 @@ async function extractMedia(zip: JSZip): Promise<{
     // its bytes and paints as the placeholder.
     const lower = path.toLowerCase();
     if (lower.endsWith('.emf') || lower.endsWith('.wmf')) {
-      const bytes = await entry.async('uint8array');
-      const bmp = lower.endsWith('.emf')
-        ? emfBitmapDataUrl(bytes)
-        : wmfBitmapDataUrl(bytes);
-      if (bmp) {
-        media.set(path, bmp);
-        continue;
-      }
-      if (lower.endsWith('.wmf')) {
-        const vector = wmfVectorSpec(bytes);
-        if (vector) vectorMedia.set(path, vector);
+      const bytes = await readEntry(entry, 'uint8array');
+      try {
+        const bmp = lower.endsWith('.emf')
+          ? emfBitmapDataUrl(bytes)
+          : wmfBitmapDataUrl(bytes);
+        if (bmp) {
+          media.set(path, bmp);
+          continue;
+        }
+        if (lower.endsWith('.wmf')) {
+          const vector = wmfVectorSpec(bytes);
+          if (vector) vectorMedia.set(path, vector);
+        }
+      } catch {
+        // A record cut short reads past the end. One broken preview costs
+        // its drawing, not the document: the bytes are kept, like any
+        // metafile not understood.
       }
     }
     media.set(
       path,
-      `data:${mimeOf(path)};base64,${await entry.async('base64')}`,
+      `data:${mimeOf(path)};base64,${await readEntry(entry, 'base64')}`,
     );
   }
   return { media, vectorMedia };
@@ -5372,18 +5402,7 @@ async function importDocxImpl(
     sniff = sniffDocx(bytes);
   }
   if (sniff !== 'zip') throw errorForSniff(sniff);
-  let zip: JSZip;
-  try {
-    zip = await JSZip.loadAsync(bytes);
-  } catch (err) {
-    // A PK header whose archive won't open: truncated download/copy.
-    const detail = err instanceof Error ? err.message : String(err);
-    throw new DocxImportError(
-      'corrupt-zip',
-      IMPORT_ERROR_MESSAGES['corrupt-zip'],
-      detail,
-    );
-  }
+  const zip = await openDocxZip(bytes);
 
   const rawDocumentXml = await readPart(zip, 'word/document.xml');
   if (rawDocumentXml === undefined) {
@@ -5645,7 +5664,7 @@ async function importDocxImpl(
     ? Number(attrOf(child(settings, 'w:defaultTabStop'), 'w:val'))
     : NaN;
   const tabWidth =
-    Number.isFinite(defaultTabStop) && defaultTabStop > 0
+    Number.isFinite(defaultTabStop) && twipsToPx(defaultTabStop) > 0
       ? twipsToPx(defaultTabStop)
       : undefined;
 

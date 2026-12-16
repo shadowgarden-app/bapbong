@@ -196,10 +196,10 @@ export function freeformGroupOps(
       // One command we cannot draw and the whole shape stays out — a
       // half-drawn shape reads as a different shape.
       if (pathOut === null) return false;
-      shapeOut.push(...pathOut);
+      for (const op of pathOut) shapeOut.push(op);
     }
     if (shapeOut.length === 0) return false;
-    ops.push(...shapeOut);
+    for (const op of shapeOut) ops.push(op);
     // Drawn, so all of it is accounted for — its name (cNvPr), the text
     // body it has no text for (bodyPr), the 2010 hidden-fill extension.
     opts.consumed?.(wsp);

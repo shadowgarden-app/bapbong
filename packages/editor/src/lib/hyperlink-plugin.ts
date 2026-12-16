@@ -2,6 +2,7 @@ import type {
   EditorPlugin,
   PluginContext,
 } from '@shadow-garden/bapbong-contracts';
+import { isSafeHref } from '@shadow-garden/bapbong-contracts';
 import {
   anchorName,
   bookmarkLabel,
@@ -26,10 +27,17 @@ function linkHrefAt(state: PluginContext['state'], pos: number): string | null {
 
 /** Open an external hyperlink in a new tab. Scheme-less hrefs (a stored
  *  "www.google.com") get https:// — window.open would treat them as relative
- *  paths and silently 404 inside the app. */
-function openExternal(href: string): void {
-  const url = /^[a-z][a-z0-9+.-]*:/i.test(href) ? href : `https://${href}`;
+ *  paths and silently 404 inside the app; "localhost:8080" is one of those
+ *  too, not a scheme. False, and nothing opened, for a scheme that is not an
+ *  address to visit: the href is whatever the file says. */
+function openExternal(href: string): boolean {
+  const schemeless =
+    !/^[a-z][a-z0-9+.-]*:/i.test(href) ||
+    (!isSafeHref(href) && /^[a-z0-9.-]+:\d+(?:[/?#]|$)/i.test(href));
+  const url = schemeless ? `https://${href}` : href;
+  if (!isSafeHref(url)) return false;
   window.open(url, '_blank', 'noopener,noreferrer');
+  return true;
 }
 
 /** Public API — the host's link UI resolves and follows links through this
@@ -37,7 +45,8 @@ function openExternal(href: string): void {
 export interface HyperlinkPlugin extends EditorPlugin {
   /** Follow a link: external URLs open in a new tab, `#name` scrolls to the
    *  bookmarked paragraph and puts the caret there. False when an internal
-   *  target no longer exists (a stale anchor). */
+   *  target no longer exists (a stale anchor), or the link is not one to open
+   *  (`javascript:`, `file:`, a custom scheme). */
   follow(href: string): boolean;
   /** What a reader should see for this href: the target paragraph's text for
    *  an internal anchor (Word never shows the machine-generated `_Toc…` id),
@@ -73,8 +82,7 @@ export function hyperlinkPlugin(): HyperlinkPlugin {
     if (!href) return false;
     const name = anchorName(href);
     if (!name) {
-      openExternal(href);
-      return true;
+      return openExternal(href);
     }
     if (!ctx) return false;
     const pos = findBookmark(ctx.state.doc, name);

@@ -34,7 +34,7 @@ import {
   verticalCaret,
 } from '@shadow-garden/bapbong-selection';
 import { A11yMirror } from '@shadow-garden/bapbong-a11y';
-import { perf } from '@shadow-garden/bapbong-contracts';
+import { isExternalImage, perf } from '@shadow-garden/bapbong-contracts';
 import { fitScale, planSnapshot } from './region-snapshot.js';
 import type {
   CaretRect,
@@ -83,6 +83,13 @@ export interface RenderCoreOptions {
    *  painted in its font-table substitute. Defaults to asking the canvas;
    *  hosts with a FontRegistry pass `createFontAvailability(registry)`. */
   fontAvailable?: FontAvailable;
+  /** Pictures the document links to instead of carrying (an http URL).
+   *  'block' (default): they paint as a placeholder until the host calls
+   *  {@link RenderCore.loadExternalImages} — fetching one tells its server the
+   *  file was opened, and can be aimed at the reader's own network. 'load':
+   *  fetched as they are painted, for documents the host vouches for. The
+   *  link itself always survives a save. */
+  externalImages?: 'block' | 'load';
 }
 
 /** Caret + selection to paint on the overlay layer (page-local geometry). */
@@ -106,6 +113,16 @@ export class RenderCore {
   readonly stack: HTMLElement;
   private readonly viewport: HTMLElement | null;
   private readonly painter: CanvasPainter;
+  private readonly loadsExternal: boolean;
+  /** Linked pictures the reader asked for, by exact address. */
+  private readonly allowedImages = new Set<string>();
+  /** One rule for the page and for every off-screen rendering of it. */
+  private readonly painterDeps = {
+    allowImage: (src: string): boolean =>
+      this.loadsExternal ||
+      !isExternalImage(src) ||
+      this.allowedImages.has(src),
+  };
   private readonly measureText: MeasureText;
   private readonly measureMetrics: MeasureMetrics;
   private readonly fontAvailable: FontAvailable;
@@ -174,7 +191,8 @@ export class RenderCore {
     this.stack = stack;
     this.viewport =
       opts.viewport ?? (stack.closest('.canvas-wrap') as HTMLElement | null);
-    this.painter = new CanvasPainter(stack);
+    this.loadsExternal = opts.externalImages === 'load';
+    this.painter = new CanvasPainter(stack, this.painterDeps);
     this.measureText = opts.measureText ?? createCanvasMeasurer();
     this.measureMetrics = opts.measureMetrics ?? createCanvasMetrics();
     this.fontAvailable = opts.fontAvailable ?? createFontAvailability();
@@ -422,6 +440,30 @@ export class RenderCore {
     );
   }
 
+  /** The pictures this document links to that are held back (see the
+   *  `externalImages` option), as their addresses — what a host tells the
+   *  reader before offering to load them. */
+  blockedImages(): string[] {
+    const doc = this.doc;
+    if (!doc || this.loadsExternal) return [];
+    const stories = this.effectiveSectionChrome(doc) ?? [this.flatChrome()];
+    return collectExternalImages(
+      doc,
+      ...stories.flatMap((s) => [
+        ...Object.values(s.headers),
+        ...Object.values(s.footers),
+      ]),
+      ...Object.values(this.footnoteStories(doc)),
+    ).filter((src) => !this.allowedImages.has(src));
+  }
+
+  /** Fetch linked pictures and paint them: these addresses, or all that the
+   *  document holds back. The choice lasts as long as this view, by address. */
+  loadExternalImages(srcs: readonly string[] = this.blockedImages()): void {
+    for (const src of srcs) this.allowedImages.add(src);
+    if (this.resolved) this.paintContent(this.lastOverlay);
+  }
+
   /** The styles the loaded document's package defines (empty for a
    *  document that was not imported). */
   async documentStyles(): Promise<DocumentStyle[]> {
@@ -529,7 +571,7 @@ export class RenderCore {
     document.body.appendChild(holder);
     try {
       // No viewport → the painter mounts a canvas for every page at full size.
-      const painter = new CanvasPainter(holder);
+      const painter = new CanvasPainter(holder, this.painterDeps);
       painter.paint(layout, { zoom: 1 });
       // A fresh painter's image cache is empty; without this wait every
       // picture serializes as a blank (the repaint its onload triggers
@@ -573,7 +615,7 @@ export class RenderCore {
     try {
       // The gap must match the top computation above — the painter's own
       // default (24) may differ from this core's configured gap.
-      const painter = new CanvasPainter(holder);
+      const painter = new CanvasPainter(holder, this.painterDeps);
       painter.paint(layout, {
         zoom: 1,
         pageGap: this.pageGapPx,
@@ -637,7 +679,7 @@ export class RenderCore {
       'position:absolute;left:-99999px;top:0;pointer-events:none;';
     document.body.appendChild(holder);
     try {
-      const painter = new CanvasPainter(holder);
+      const painter = new CanvasPainter(holder, this.painterDeps);
       painter.paint(layout, {
         zoom: 1,
         pageGap: this.pageGapPx,
@@ -1022,6 +1064,29 @@ function withSubstitutes(
     if (sub) for (const c of substituteCandidates(sub)) out.add(c);
   }
   return [...out];
+}
+
+/** Every address the given documents link a picture to, text boxes and drawn
+ *  groups included (their content rides the node as plain data). */
+export function collectExternalImages(
+  ...docs: (ProseMirrorNode | undefined)[]
+): string[] {
+  const found = new Set<string>();
+  const walk = (value: unknown): void => {
+    if (!value || typeof value !== 'object') return;
+    for (const [key, v] of Object.entries(value)) {
+      if (key === 'src' && typeof v === 'string') {
+        if (isExternalImage(v)) found.add(v);
+      } else walk(v);
+    }
+  };
+  for (const doc of docs)
+    doc?.descendants((node) => {
+      if (node.type.name !== 'image') return;
+      const { src, vector, textbox, frames } = node.attrs;
+      walk({ src, vector, textbox, frames });
+    });
+  return [...found];
 }
 
 /** Every fontFamily mark in the given documents, plus the engine default. */
