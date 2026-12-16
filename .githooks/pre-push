@@ -1,0 +1,32 @@
+#!/bin/bash
+# What .github/workflows/ci.yml checks, on this computer before the push: a failure stops it.
+# Turned on once per clone:  git config core.hooksPath .githooks
+# For one push without it:   git push --no-verify
+set -euo pipefail
+
+# git hands its own variables to a hook; and no test, nor a package a test loads, has any use for a token.
+root=$(git rev-parse --show-toplevel)
+unset $(git rev-parse --local-env-vars) GITHUB_TOKEN GH_TOKEN NPM_TOKEN
+cd "$root"
+
+# A push from an editor or an app does not have the terminal's PATH.
+for dir in /usr/local/bin /opt/homebrew/bin "$HOME/.nvm/versions/node/v$(cat .nvmrc)/bin"; do
+  if [ -d "$dir" ]; then PATH="$dir:$PATH"; fi
+done
+export PATH
+
+while read -r _ sha remote_ref remote_sha; do
+  [[ "$sha" =~ ^0+$ || "$remote_ref" == refs/tags/* ]] && continue
+  # From what the remote has of this branch; a new branch, from where it left main.
+  if [[ "$remote_sha" =~ ^0+$ ]] || ! git cat-file -e "$remote_sha^{commit}" 2>/dev/null; then
+    base=$(git merge-base "$sha" origin/main)
+  else
+    base=$remote_sha
+  fi
+  if [ "$(git rev-parse HEAD)" != "$sha" ] || [ -n "$(git status --porcelain)" ]; then
+    echo "local CI: the checkout is not the commit being pushed; the checks read the checkout"
+  fi
+  echo "local CI: ${base:0:8}..${sha:0:8}   (git push --no-verify goes without)"
+  pnpm exec nx format:check --base="$base" --head="$sha" </dev/null
+  pnpm exec nx affected -t lint test build typecheck --base="$base" --head="$sha" --outputStyle=static </dev/null
+done
