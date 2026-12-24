@@ -52,9 +52,9 @@ const cellOf = (content: FlowBlock[]): FlowTableCell => ({
 
 const ROWS = 400;
 const COLS = 3;
-const bigTable = (): FlowBlock => ({
+const bigTable = (rows = ROWS): FlowBlock => ({
   type: 'table',
-  rows: Array.from({ length: ROWS }, (_, r) => ({
+  rows: Array.from({ length: rows }, (_, r) => ({
     cells: Array.from({ length: COLS }, (_, c) =>
       cellOf([para(`row${r} cell${c} aaa bbb ccc ddd`)]),
     ),
@@ -101,16 +101,24 @@ describe('table pagination cost', () => {
     }
   });
 
-  it('heavy splitting costs the same order as laying out, not multiples', () => {
-    // Timing bound with deliberate slack for CI jitter: the split-per-page
-    // layout may cost a few times the no-split layout (fragments still get
-    // built), but the old quadratic put it at ~8× and growing with row count.
-    const t0 = performance.now();
-    layoutBlocks([bigTable()], config(5000));
-    const tallMs = performance.now() - t0;
-    const t1 = performance.now();
-    layoutBlocks([bigTable()], config(160));
-    const shortMs = performance.now() - t1;
-    expect(shortMs).toBeLessThan(Math.max(60, tallMs * 4));
+  it('heavy splitting stays far from the cost of a clone per row per page', () => {
+    // A page cut costs something, so the split layout takes 8-12 times the
+    // unsplit one at this length, on an idle machine or an overloaded one.
+    // Cloning every row below the cut once per page put it at 56-64 times.
+    // The best of a few runs of each, taken in turn: a busy machine only ever
+    // adds time, and one pause in a single run read as the quadratic.
+    const time = (pageHeight: number) => {
+      const table = bigTable(ROWS * 4);
+      const start = performance.now();
+      layoutBlocks([table], config(pageHeight));
+      return performance.now() - start;
+    };
+    let tallMs = Infinity;
+    let shortMs = Infinity;
+    for (let i = 0; i < 5; i++) {
+      tallMs = Math.min(tallMs, time(5000));
+      shortMs = Math.min(shortMs, time(160));
+    }
+    expect(shortMs).toBeLessThan(tallMs * 25);
   });
 });
