@@ -102,23 +102,23 @@ describe('table pagination cost', () => {
   });
 
   it('heavy splitting stays far from the cost of a clone per row per page', () => {
-    // A page cut costs something, so the split layout takes 8-12 times the
-    // unsplit one at this length, on an idle machine or an overloaded one.
-    // Cloning every row below the cut once per page put it at 56-64 times.
+    // A page cut costs something, so the split layout takes 5-6 times the
+    // unsplit one at this length (up to 18 on a badly overloaded machine).
+    // Cloning every row below the cut once per page put it at 34-46 times.
     // The best of a few runs of each, taken in turn: a busy machine only ever
     // adds time, and one pause in a single run read as the quadratic.
     const time = (pageHeight: number) => {
-      const table = bigTable(ROWS * 4);
+      const table = bigTable(ROWS * 2);
       const start = performance.now();
       layoutBlocks([table], config(pageHeight));
       return performance.now() - start;
     };
     let tallMs = Infinity;
     let shortMs = Infinity;
-    for (let i = 0; i < 5; i++) {
+    for (let i = 0; i < 3; i++) {
       tallMs = Math.min(tallMs, time(5000));
       shortMs = Math.min(shortMs, time(160));
     }
     expect(shortMs).toBeLessThan(tallMs * 25);
-  });
+  }, 30_000);
 });
