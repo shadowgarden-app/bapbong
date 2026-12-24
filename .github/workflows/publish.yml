@@ -1,0 +1,101 @@
+name: Publish to npm
+
+# A version bump that reaches main publishes itself: every package whose
+# version npm does not have yet, and no other. So a second run, or a
+# package.json changed for another reason, publishes nothing.
+#
+# There is no npm token. npm trusts this file by its name in this repository
+# (Trusted Publishing, set on each package's page): renaming it stops
+# publishing until the packages are told the new name.
+#
+# "Run workflow" on the Actions page is for trying again after a failure.
+# (Tags could not start it: GitHub sends no event when more than three are
+# pushed at once, and a release pushes fifteen.)
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - 'packages/*/package.json'
+  workflow_dispatch:
+
+concurrency:
+  group: publish
+  cancel-in-progress: false
+
+permissions: {}
+
+jobs:
+  # Runs the code of every dev dependency, so it has nothing worth taking:
+  # no permission to publish, and no cache another run could have filled.
+  pack:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    outputs:
+      count: ${{ steps.pack.outputs.count }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: pnpm/action-setup@v4
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+          package-manager-cache: false
+
+      - run: pnpm install --frozen-lockfile
+
+      - run: pnpm exec nx run-many -t build test
+
+      - id: pack
+        run: |
+          node scripts/pack-unpublished.mjs tarballs
+          echo "count=$(find tarballs -name '*.tgz' | wc -l | tr -d ' ')" >> "$GITHUB_OUTPUT"
+
+      - if: steps.pack.outputs.count != '0'
+        uses: actions/upload-artifact@v7
+        with:
+          name: tarballs
+          path: tarballs/*.tgz
+          if-no-files-found: error
+          retention-days: 7
+
+  # May publish, so it runs nothing from the repository or its dependencies:
+  # it hands npm the finished files.
+  publish:
+    needs: pack
+    if: needs.pack.outputs.count != '0'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/setup-node@v7
+        with:
+          # Trusted Publishing needs npm 11.5.1, which comes with Node 24.
+          node-version: 24
+          registry-url: 'https://registry.npmjs.org'
+          package-manager-cache: false
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: tarballs
+          path: tarballs
+
+      - name: Publish, dependencies first
+        run: |
+          set -euo pipefail
+          for tarball in tarballs/*.tgz; do
+            id=$(tar -xzOf "$tarball" package/package.json | jq -r '.name + "@" + .version')
+            # Only this job run again: the ones that made it the first time.
+            if npm view "$id" version >/dev/null 2>&1; then
+              echo "already on npm: $id"
+              continue
+            fi
+            npm publish "./$tarball" --access public --ignore-scripts
+          done
