@@ -108,8 +108,14 @@ describe('pagination against Word', () => {
     measureMetrics: createFontRegistryMetrics(reg, createApproxMetrics()),
   };
 
+  // Real documents of real people: gitignored, so a fresh clone and CI have
+  // none of them. Some but not all is a mistake, and still fails.
+  const none = !BASELINE.some(({ file }) =>
+    fs.existsSync(path.join(PUB, file)),
+  );
+
   for (const { file, word, ours } of BASELINE) {
-    it(`${file} — Word ${word}, ours ${ours}`, async () => {
+    it.skipIf(none)(`${file} — Word ${word}, ours ${ours}`, async () => {
       const bytes = fs.readFileSync(path.join(PUB, file));
       const { doc, page } = await importDocx(
         bytes.buffer.slice(
